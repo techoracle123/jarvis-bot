@@ -85,8 +85,8 @@ _HEAD_MULT = 1.15     # ...with this much headroom above it
 # so a level test can never be passed. Time can: echo wobbles around its median
 # while a person talking holds above it, so such rooms hold the evidence longer.
 _UNRELIABLE_FLOOR = 0.22
-_BLOCKS_NORMAL = 5    # ~320 ms of sustained evidence
-_BLOCKS_NOISY = 12    # ~770 ms when the room is this hard
+_BLOCKS_NORMAL = 3    # ~190 ms of sustained evidence
+_BLOCKS_NOISY = 7     # ~450 ms when the room is this hard
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"
@@ -263,6 +263,15 @@ class EchoGuard:
             # thing it is watching for.
             warming = len(self._residuals) < _WARMUP
             thr = self.threshold
+            if warming:
+                # Do not make the user wait for a full second of calibration
+                # before they can interrupt. A clearly independent voice has a
+                # much larger residual than ordinary room echo; allow that
+                # conservative early path while continuing to learn only from
+                # lower-residual blocks.
+                early_voice_bar = max(_MIN_USER, thr * 1.5)
+                if best_res >= early_voice_bar:
+                    return True
             speech = (not warming) and best_res >= thr
 
             if speech:
