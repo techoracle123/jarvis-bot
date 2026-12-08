@@ -439,7 +439,7 @@ def web_search(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "web_search",
-    "description": "Searches the web. Use for anything that changes or that you are not sure of — news, events, results, prices, schedules, anything recent — always prefer this over guessing. Not for settled general knowledge you are sure of (a country's capital, a definition, history, arithmetic, a translation): answer that directly. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
+    "description": "Search the web for current facts instead of guessing. Use news mode for the latest world, country, or Nigeria headlines; include the requested region in the query. Use search mode for current job openings (state role, location, and remote preference; prioritize active listings and employer career pages), events, prices, and schedules. Modes: search (default), news, research, price, compare. Return dates and source links; say when results are sparse or could not be verified.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

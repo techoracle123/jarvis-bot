@@ -242,6 +242,12 @@ class PipelineEngine:
         return self._history[cut:]
 
     # ── the four methods main.py calls ───────────────────────────────────────
+    def discard_microphone(self) -> None:
+        """Forget buffered, not-yet-transcribed microphone audio on privacy mute."""
+        self._mic.clear()
+        self._mic_bytes = 0
+        self._reset_vad()
+
     async def send_realtime_input(self, *, audio) -> None:
         """Microphone PCM. Buffered until the turn ends; recognised then.
 

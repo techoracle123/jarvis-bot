@@ -112,12 +112,23 @@ class JarvisUI:
 
     @muted.setter
     def muted(self, v: bool):
-        if v != self._win._muted:
-            self._win._toggle_mute()
+        self.set_muted(bool(v), source="ui")
+
+    def set_muted(self, muted: bool, note: str = "", source: str = "ui") -> None:
+        """Thread-safe, idempotent microphone mute control."""
+        self._win._mute_sig.emit(bool(muted), str(note)[:160], str(source)[:16])
 
     @property
     def current_file(self) -> str | None:
         return self._win._drop_zone.current_file()
+
+    @property
+    def on_mute_change(self):
+        return self._win.on_mute_change
+
+    @on_mute_change.setter
+    def on_mute_change(self, cb):
+        self._win.on_mute_change = cb
 
     @property
     def on_text_command(self):

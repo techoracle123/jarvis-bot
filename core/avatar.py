@@ -566,8 +566,67 @@ class HoloAvatar:
 
         if self.shaded:
             self._paint_surface(p, xs, ys, norms, verts, primary, bg, amp)
+        self._paint_hair(p, cx, cy, r, primary, accent, bg)
         self._paint_wire(p, xs, ys, norms, verts, primary, bg, amp)
         self._paint_features(p, xs, ys, norms, r, primary, accent, bg, amp)
+
+    def _paint_hair(self, p: QPainter, cx: float, cy: float, r: float,
+                    primary: QColor, accent: QColor, bg: QColor) -> None:
+        """Add a subtle holographic swept-back style framing Adesuwa's face."""
+        yaw, pitch = self._yaw, self._pitch
+        cyaw, syaw = math.cos(yaw), math.sin(yaw)
+        cpitch, spitch = math.cos(pitch), math.sin(pitch)
+        rotation = np.array([
+            [cyaw, 0.0, syaw],
+            [spitch * syaw, cpitch, -spitch * cyaw],
+            [-cpitch * syaw, spitch, cpitch * cyaw],
+        ], dtype=np.float32)
+
+        def polygon(points) -> QPolygonF:
+            world = np.asarray(points, dtype=np.float32) @ rotation.T
+            depth = np.maximum(_CAM_D - world[:, 2], 0.35)
+            scale = (_CAM_D / depth) * r
+            return QPolygonF([QPointF(float(cx + x * k), float(cy - y * k))
+                              for (x, y, _z), k in zip(world, scale)])
+
+        # A cap over the upper forehead, with a soft centre-swept hairline.
+        # The darker translucent fill and fine accent strokes preserve the
+        # electric-blue hologram treatment instead of introducing photo-real
+        # skin or a pasted-on portrait.
+        cap = [(-.49, .39, .43), (-.49, .68, .36), (-.37, .88, .24),
+               (-.18, .99, .12), (0.0, 1.035, .06), (.23, .97, .14),
+               (.42, .80, .29), (.50, .42, .42), (.34, .52, .47),
+               (.18, .48, .49), (.06, .42, .50), (-.05, .51, .49),
+               (-.22, .55, .46), (-.38, .48, .44)]
+        locks = [
+            [(-.47, .47, .43), (-.55, .25, .38), (-.57, -.08, .34),
+             (-.55, -.40, .29), (-.49, -.66, .22), (-.40, -.62, .30),
+             (-.43, -.34, .37), (-.43, -.06, .43), (-.39, .31, .46)],
+            [(.47, .47, .43), (.55, .25, .38), (.57, -.08, .34),
+             (.55, -.40, .29), (.49, -.66, .22), (.40, -.62, .30),
+             (.43, -.34, .37), (.43, -.06, .43), (.39, .31, .46)],
+        ]
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(_blend(bg, primary, 58)))
+        p.drawPolygon(polygon(cap))
+        for lock in locks:
+            p.drawPolygon(polygon(lock))
+
+        face = max(0.0, math.cos(yaw) * math.cos(pitch)) ** 2
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_c(accent, 155 * face), max(1.0, r * 0.012)))
+        hairline = [(-.48, .48, .44), (-.33, .62, .42), (-.18, .64, .41),
+                    (-.04, .55, .47), (.09, .52, .48), (.24, .60, .42),
+                    (.39, .61, .37), (.49, .47, .42)]
+        p.drawPolyline(polygon(hairline))
+        p.setPen(QPen(_c(accent, 105 * face), max(1.0, r * 0.008)))
+        for strand in (
+            [(-.27, .88, .25), (-.20, .72, .37), (-.09, .58, .46)],
+            [(.28, .88, .25), (.20, .73, .37), (.09, .58, .46)],
+            [(-.51, .24, .39), (-.50, -.10, .37), (-.46, -.49, .28)],
+            [(.51, .24, .39), (.50, -.10, .37), (.46, -.49, .28)],
+        ):
+            p.drawPolyline(polygon(strand))
 
     def _paint_surface(self, p: QPainter, xs, ys, norms, verts,
                        primary: QColor, bg: QColor, amp: float) -> None:

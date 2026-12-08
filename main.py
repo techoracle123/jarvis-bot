@@ -65,6 +65,7 @@ from memory.memory_manager import (
 from core import inputlock, outcome
 from core.identity import normalize_assistant_name
 from core.emotion import infer_emotion
+from core.voice_commands import BargeInGate, parse_voice_command
 from core.action_loader import strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.system_monitor    import SystemMonitor, get_system_status
@@ -606,6 +607,15 @@ class JarvisLive:
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._barge_in_pending      = False
+        self._voice_control_handled = False
+        self._voice_mute_task      = None
+        self._voice_mute_generation = 0
+        self._quiet_until          = 0.0
+        self._quiet_turn           = False
+        self._barge_gate           = BargeInGate()
+        self._barge_fired          = False
+        self._barge_lock           = threading.Lock()
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -646,6 +656,7 @@ class JarvisLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_mute_change    = self._on_mute_change
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self._reconnect_event: asyncio.Event | None = None
@@ -1262,6 +1273,9 @@ class JarvisLive:
             self._is_speaking = value
         if value:
             self._tail_until = 0.0
+            with self._barge_lock:
+                self._barge_gate.reset()
+                self._barge_fired = False
         else:
             # Hold the guard open across the device's own output latency plus a
             # margin for the room. The microphone is NOT muted during it — the
@@ -1344,6 +1358,46 @@ class JarvisLive:
         except Exception:
             pass
 
+    def _on_mute_change(self, muted: bool, source: str = "ui") -> None:
+        """Marshal UI mute changes onto the asyncio loop that owns mute timers."""
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._apply_mute_change, bool(muted), source)
+        except RuntimeError:
+            pass
+
+    def _apply_mute_change(self, muted: bool, source: str = "ui") -> None:
+        """Drain pending audio and cancel stale timers after user/UI changes."""
+        if muted:
+            self._drain_pending_mic()
+        # A manual or media-driven UI toggle invalidates the voice timer. Voice
+        # commands and their own expiry are explicitly tagged so they preserve
+        # the timer lifecycle without relying on timing/order of Qt signals.
+        if source in {"voice", "timer"}:
+            return
+        task = self._voice_mute_task
+        self._voice_mute_task = None
+        self._voice_mute_generation += 1
+        if task is not None:
+            task.cancel()
+
+    def _drain_pending_mic(self) -> None:
+        q = self.out_queue
+        if q is not None:
+            while True:
+                try:
+                    q.get_nowait()
+                except Exception:
+                    break
+        engine = self._engine
+        if engine is not None:
+            try:
+                engine.discard_microphone()
+            except Exception:
+                pass
+
     def interrupt(self) -> None:
         """Stop ADESUWA mid-speech: drain queued audio and open mic immediately."""
         self._interrupted = True
@@ -1374,6 +1428,84 @@ class JarvisLive:
                 pass
         self.ui.write_log("SYS: Interrupted — listening...")
 
+    def _silence_playback(self) -> None:
+        """Drop queued speech and reset the avatar's playback timeline."""
+        q = self.audio_in_queue
+        if q is not None:
+            while True:
+                try:
+                    q.get_nowait()
+                except Exception:
+                    break
+        self.set_speaking(False)
+        self._visemes.reset()
+        self._play_cursor = 0.0
+
+    def _handle_voice_command(self, command) -> None:
+        """Apply a recognized, explicit local voice control."""
+        if command.action == "mute_mic":
+            # A privacy command should itself be silent: do not leave queued
+            # audio playing after the listener has asked Adesuwa to stop.
+            self._quiet_turn = True
+            self._silence_playback()
+            self._voice_mute_generation += 1
+            generation = self._voice_mute_generation
+            old = self._voice_mute_task
+            if old is not None:
+                old.cancel()
+            duration = max(1, int(command.duration_seconds or 300))
+            self.ui.set_muted(True, f"Voice privacy pause for {duration} seconds.", source="voice")
+
+            async def resume_after_timeout():
+                try:
+                    await asyncio.sleep(duration)
+                    if generation == self._voice_mute_generation:
+                        self.ui.set_muted(False, "Timed voice mute ended; listening is active again.", source="timer")
+                        self._voice_mute_task = None
+                except asyncio.CancelledError:
+                    pass
+
+            self._voice_mute_task = self._keep_task(asyncio.create_task(resume_after_timeout()))
+            return
+
+        if command.action == "unmute_mic":
+            self._voice_mute_generation += 1
+            task = self._voice_mute_task
+            self._voice_mute_task = None
+            if task is not None:
+                task.cancel()
+            self.ui.set_muted(False, "Voice command.", source="voice")
+            return
+
+        if command.action == "resume_output":
+            self._quiet_until = 0.0
+            self._quiet_turn = False
+            self.ui.write_log("SYS: Audio replies resumed.")
+            return
+
+        if command.action == "quiet_output":
+            if command.duration_seconds:
+                self._quiet_until = time.monotonic() + command.duration_seconds
+                note = f"Audio replies paused for {command.duration_seconds} seconds."
+            else:
+                self._quiet_turn = True
+                note = "I will stay quiet for this response."
+            self._silence_playback()
+            self.ui.write_log(f"SYS: {note}")
+
+    def _on_voice_barge_in(self, frames: list[bytes]) -> None:
+        """Cut speech after the local echo guard confirms a real voice."""
+        self._barge_in_pending = True
+        self.interrupt()
+        q = self.out_queue
+        if q is None:
+            return
+        for frame in frames:
+            try:
+                q.put_nowait({"data": frame, "mime_type": "audio/pcm"})
+            except Exception:
+                break
+
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
@@ -1388,7 +1520,7 @@ class JarvisLive:
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
         self.ui.write_log(f"ERR: {tool_name} — {short}")
-        self.speak(f"Sir, {tool_name} encountered an error. {short}")
+        self.speak(f"I couldn't complete {tool_name}: {short}")
 
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
@@ -1418,14 +1550,12 @@ class JarvisLive:
         # Address form is a property of the language being spoken, so it is
         # stated as a principle rather than a two-language lookup — the model
         # already knows the respectful register of whatever language it is in.
-        _addr = (f"ADDRESS: Always call the user '{_user_name}'."
+        _addr = (f"ADDRESS: Use the user's name '{_user_name}' naturally when it "
+                 f"fits; do not force it into every reply."
                  if _user_name
-                 else 'ADDRESS: Address the user with the ordinary respectful form '
-                      'for a superior in the language you are currently speaking — '
-                      '"sir" in English, its everyday equivalent in any other '
-                      'language. Never an archaic or aristocratic form, and never '
-                      'the form from a different language than the one you are '
-                      'speaking in this sentence.')
+                 else "ADDRESS: Use a friendly, natural form of address. Do not "
+                      "default to 'sir', 'ma'am', or formal honorifics; follow "
+                      "the user's own preferred form if they have given one.")
         identity_ctx = (
             f"[IDENTITY]\n"
             f"Your name is {self._asst_name}. "
@@ -1816,7 +1946,7 @@ class JarvisLive:
         def callback(indata, frames, time_info, status):
             # Locked (core/inputlock): this computer's microphone is not
             # listened to at all - not even for the wake word.
-            if inputlock.held():
+            if inputlock.held() or self.ui.muted:
                 return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
@@ -1843,14 +1973,25 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Nothing is streamed while ADESUWA talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                # Classify locally against the recent speaker signal. Do not send
+                # the microphone back to the model until sustained non-echo speech
+                # is confirmed; this avoids the assistant hearing its own voice.
+                try:
+                    level = _pcm_level(indata)
+                    user_voice = self._echo.is_user_speech(
+                        indata, SEND_SAMPLE_RATE, level)
+                    candidate = None
+                    with self._barge_lock:
+                        if not self._barge_fired:
+                            candidate = self._barge_gate.feed(
+                                user_voice, indata.tobytes(), self._echo.required_blocks)
+                            if candidate is not None:
+                                self._barge_fired = True
+                    if candidate:
+                        loop.call_soon_threadsafe(self._on_voice_barge_in, candidate)
+                except Exception:
+                    with self._barge_lock:
+                        self._barge_gate.reset()
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -2003,8 +2144,9 @@ class JarvisLive:
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
-                        if self._interrupted:
-                            pass  # discard: interrupted
+                        if (self._interrupted or self._quiet_turn
+                                or time.monotonic() < self._quiet_until):
+                            pass  # output locally suppressed or interrupted
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
@@ -2047,16 +2189,25 @@ class JarvisLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                if not self._voice_control_handled:
+                                    command = parse_voice_command(" ".join(in_buf))
+                                    if command is not None:
+                                        self._voice_control_handled = True
+                                        self._handle_voice_command(command)
 
                         if sc.turn_complete:
                             if self._turn_done_event:
                                 self._turn_done_event.set()
+                            self._voice_control_handled = False
+                            self._quiet_turn = False
 
-                            # If this turn_complete ends an interrupted response, clear the
-                            # flag and skip all further processing for that turn.
+                            # Discard the cut-off assistant transcript, but keep any
+                            # microphone transcript collected during a voice barge-in.
                             if self._interrupted:
                                 self._interrupted = False
-                                in_buf  = []
+                                if not self._barge_in_pending:
+                                    in_buf = []
+                                self._barge_in_pending = False
                                 out_buf = []
                                 self._visemes.reset()
                                 continue
@@ -2180,11 +2331,11 @@ class JarvisLive:
 
                 self.set_speaking(True)
 
-                # Batch all immediately-available chunks into one write to reduce
-                # thread-pool round-trips (was one asyncio.to_thread per 50ms slice).
-                # Cap at ~200 ms so interrupt() still stops audio within ~200 ms.
+                # Batch a couple of adjacent slices to reduce thread-pool
+                # round-trips without making an interrupt wait behind a long write.
+                # Cap at ~100 ms at 24 kHz / 16-bit mono.
                 batch = bytearray(chunk)
-                while len(batch) < 9600:   # 9600 bytes ≈ 200 ms at 24 kHz / 16-bit mono
+                while len(batch) < 4800:   # 4800 bytes ≈ 100 ms at 24 kHz / 16-bit mono
                     try:
                         batch.extend(self.audio_in_queue.get_nowait())
                     except asyncio.QueueEmpty:

@@ -10,10 +10,10 @@ during that gap is how an assistant hears its own last sentence and answers
 itself. This module lets the tail drop our own voice while still passing a user
 who replies instantly, instead of blanket-muting.
 
-Interrupting mid-sentence by voice is the other thing it can do, and everything
-needed for it is here and tested — but it depends on the listener's room, so it
-stays switched off until it can be tried on real hardware. See the note in
-`_listen_audio` for how little it takes to turn back on.
+Interrupting mid-sentence by voice uses this same classifier while playback is
+active. Several consecutive non-echo voice blocks are required before the
+assistant stops, so a single cough or echo residual does not cut it off. Room
+acoustics still affect recognition; the user's ESC interrupt remains available.
 
 The problem with a level test
 -----------------------------
@@ -50,6 +50,7 @@ agnostic, which matters here: the microphone runs at 16 kHz and playback at
 from __future__ import annotations
 
 import time
+import threading
 
 import numpy as np
 
@@ -122,6 +123,7 @@ class EchoGuard:
     """
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._hist: list[tuple[float, np.ndarray, float]] = []   # (t, bands, level)
         self._gain = 0.6          # mic level per unit of output level; learned
         self._seen = 0            # how many echo blocks the estimate has seen
@@ -175,25 +177,32 @@ class EchoGuard:
 
     def reset(self) -> None:
         """Playback stopped — drop the history, keep what was learned."""
-        self._hist.clear()
-        self._last_sim = 0.0
+        with self._lock:
+            self._hist.clear()
+            self._last_sim = 0.0
 
     # ── the two entry points ────────────────────────────────────────────────
 
     def note_output(self, pcm, sr: int, level: float, when: float | None = None) -> None:
         """Record a slice of what is being played, for later comparison."""
         try:
-            t = time.monotonic() if when is None else when
-            self._hist.append((t, band_energies(pcm, sr), float(level)))
-            cutoff = t - _HISTORY_S
-            if len(self._hist) > 8:
-                self._hist = [h for h in self._hist if h[0] >= cutoff]
+            with self._lock:
+                t = time.monotonic() if when is None else when
+                self._hist.append((t, band_energies(pcm, sr), float(level)))
+                cutoff = t - _HISTORY_S
+                if len(self._hist) > 8:
+                    self._hist = [h for h in self._hist if h[0] >= cutoff]
         except Exception:
             pass          # never let bookkeeping disturb playback
 
     def is_user_speech(self, pcm, sr: int, level: float,
                        when: float | None = None) -> bool:
         """True if this microphone block is a different voice, not our echo."""
+        with self._lock:
+            return self._is_user_speech_locked(pcm, sr, level, when)
+
+    def _is_user_speech_locked(self, pcm, sr: int, level: float,
+                               when: float | None = None) -> bool:
         try:
             if level < _MIN_LEVEL:
                 # We are playing and the microphone hears nothing back:

@@ -94,12 +94,13 @@ class PublicDataTests(unittest.TestCase):
         result = DerivPublicData(app_id="12345").candles("EURUSD", "1h")
         self.assertEqual(result["symbol"], "frxEURUSD")
         self.assertEqual(result["quote"]["quote"], 1.091)
-        self.assertEqual([call.args[0].keys() for call in request.call_args_list], [
-            {"active_symbols", "product_type", "req_id"},
-            {"ticks_history", "adjust_start_time", "count", "end", "start", "style", "granularity", "req_id"},
-            {"ticks", "req_id"},
-        ])
-        self.assertTrue(all("authorize" not in call.args[0] for call in request.call_args_list))
+        payloads = [call.args[0] for call in request.call_args_list]
+        self.assertEqual(payloads[0].keys(), {"active_symbols", "product_type", "req_id"})
+        self.assertEqual({frozenset(payload.keys()) for payload in payloads[1:]}, {
+            frozenset({"ticks_history", "adjust_start_time", "count", "end", "start", "style", "granularity", "req_id"}),
+            frozenset({"ticks", "req_id"}),
+        })
+        self.assertTrue(all("authorize" not in payload for payload in payloads))
 
 
 if __name__ == "__main__":

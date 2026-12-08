@@ -6,9 +6,12 @@ account authorization, balance, proposal, buy, sell, or order-management code.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -17,6 +20,10 @@ _SUPPORTED_GRANULARITIES = {
     "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
     "1h": 3600, "4h": 14400, "1d": 86400,
 }
+_SYMBOL_CACHE: list[dict] = []
+_SYMBOL_CACHE_AT = 0.0
+_SYMBOL_CACHE_LOCK = threading.Lock()
+_SYMBOL_CACHE_TTL = 300.0
 _FX_ALIASES = {
     "EURUSD": "frxEURUSD", "GBPUSD": "frxGBPUSD", "USDJPY": "frxUSDJPY",
     "USDCHF": "frxUSDCHF", "USDCAD": "frxUSDCAD", "AUDUSD": "frxAUDUSD",
@@ -123,6 +130,10 @@ class DerivPublicData:
         self.config_path = config_path
 
     def active_symbols(self) -> list[dict]:
+        global _SYMBOL_CACHE, _SYMBOL_CACHE_AT
+        with _SYMBOL_CACHE_LOCK:
+            if _SYMBOL_CACHE and time.monotonic() - _SYMBOL_CACHE_AT < _SYMBOL_CACHE_TTL:
+                return [dict(row) for row in _SYMBOL_CACHE]
         response = _run_request(
             {"active_symbols": "brief", "product_type": "basic", "req_id": 1},
             self.app_id,
@@ -130,7 +141,10 @@ class DerivPublicData:
         rows = response.get("active_symbols") or response.get("symbols") or []
         if not isinstance(rows, list):
             raise MarketDataError("Deriv returned an unexpected active-symbols response.")
-        return [row for row in rows if isinstance(row, dict)]
+        clean = [row for row in rows if isinstance(row, dict)]
+        with _SYMBOL_CACHE_LOCK:
+            _SYMBOL_CACHE, _SYMBOL_CACHE_AT = [dict(row) for row in clean], time.monotonic()
+        return clean
 
     def resolve_symbol(self, requested: str) -> tuple[str, str]:
         name = " ".join(str(requested or "").strip().split())
@@ -183,9 +197,15 @@ class DerivPublicData:
 
     def candles(self, requested_symbol: str, timeframe: str = "1h", bars: int = 180) -> dict:
         symbol, display = self.resolve_symbol(requested_symbol)
-        result = self.candles_resolved(symbol, display, timeframe, bars)
-        result["quote"] = self.quote(symbol)
-        result["received_epoch"] = __import__("time").time()
+        # Historical candles and the current quote are independent public reads.
+        # Fetch them concurrently after resolving the symbol to remove one full
+        # network round-trip from every chart request.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="market-data") as pool:
+            candles_future = pool.submit(self.candles_resolved, symbol, display, timeframe, bars)
+            quote_future = pool.submit(self.quote, symbol)
+            result = candles_future.result()
+            result["quote"] = quote_future.result()
+        result["received_epoch"] = time.time()
         return result
 
     def candles_resolved(self, symbol: str, display: str, timeframe: str = "1h", bars: int = 180) -> dict:

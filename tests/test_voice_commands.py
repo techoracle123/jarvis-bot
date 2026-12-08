@@ -1,0 +1,45 @@
+import unittest
+
+from core.voice_commands import BargeInGate, parse_voice_command
+
+
+class VoiceCommandTests(unittest.TestCase):
+    def test_timed_mic_privacy_pause(self):
+        command = parse_voice_command("Hey Adesuwa, stop listening for 5 minutes")
+        self.assertEqual((command.action, command.duration_seconds), ("mute_mic", 300))
+
+    def test_mute_without_duration_uses_safe_temporary_default(self):
+        command = parse_voice_command("go mute")
+        self.assertEqual((command.action, command.duration_seconds), ("mute_mic", 300))
+        self.assertEqual(parse_voice_command("Adesuwa, go to sleep for ten minutes").duration_seconds, 600)
+        self.assertEqual(parse_voice_command("pause listening").action, "mute_mic")
+
+    def test_unmute_and_resume_phrases(self):
+        self.assertEqual(parse_voice_command("unmute the microphone").action, "unmute_mic")
+        self.assertEqual(parse_voice_command("resume listening").action, "unmute_mic")
+
+    def test_quiet_output_does_not_mute_the_microphone(self):
+        command = parse_voice_command("keep quiet for 2 minutes")
+        self.assertEqual((command.action, command.duration_seconds), ("quiet_output", 120))
+        self.assertEqual(parse_voice_command("resume speaking").action, "resume_output")
+
+    def test_stop_speaking_is_one_response_only(self):
+        command = parse_voice_command("stop speaking")
+        self.assertEqual((command.action, command.duration_seconds), ("quiet_output", 0))
+
+    def test_normal_conversation_is_not_treated_as_a_control(self):
+        self.assertIsNone(parse_voice_command("Can you explain how microphone mute works?"))
+        self.assertIsNone(parse_voice_command("Tell me why people keep quiet."))
+
+    def test_barge_in_requires_consecutive_non_echo_frames(self):
+        gate = BargeInGate()
+        self.assertIsNone(gate.feed(True, b"a", 3))
+        self.assertIsNone(gate.feed(True, b"b", 3))
+        self.assertIsNone(gate.feed(False, b"echo", 3))
+        self.assertIsNone(gate.feed(True, b"c", 3))
+        self.assertIsNone(gate.feed(True, b"d", 3))
+        self.assertEqual(gate.feed(True, b"e", 3), [b"c", b"d", b"e"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -53,7 +53,7 @@ def _higher_timeframe_summary(provider: DerivPublicData, market: dict) -> str:
 
 
 def market_assistant(parameters: dict, player=None, **_context) -> str:
-    """Fetch public candles, produce a transparent scenario, and open a local chart."""
+    """Fetch public candles, show the chart promptly, then explain the data."""
     params = parameters or {}
     symbol = str(params.get("symbol") or "").strip()
     timeframe = str(params.get("timeframe") or "1h").strip().lower()
@@ -65,24 +65,46 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
         data = provider.candles(symbol, timeframe=timeframe, bars=180)
         result = analyze(data)
         technical_report = format_report(result)
+
+        # Make the visual appear as soon as price history is ready. The more
+        # expensive optional context below must not keep the chart hidden.
+        chart_path = None
+        chart_svg = None
+        opened = False
+        in_app = False
+        if want_chart:
+            chart_path = write_chart(result)
+            chart_svg = build_svg(result)
+            if player and callable(getattr(player, "show_market_chart", None)):
+                try:
+                    player.show_market_chart(result["instrument"], chart_svg, technical_report)
+                    in_app = opened = True
+                except Exception:
+                    pass
+            if not in_app:
+                try:
+                    opened = bool(webbrowser.open(chart_path.as_uri(), new=2))
+                except Exception:
+                    opened = False
+
         report_parts = [technical_report]
         returned_parts = [technical_report]
-        include_mtf = params.get("multi_timeframe", True) is not False
+        include_mtf = params.get("multi_timeframe", False) is True
         if include_mtf:
             mtf_text = _higher_timeframe_summary(provider, data)
             report_parts.append(mtf_text)
             returned_parts.append(mtf_text)
         else:
             report_parts.append("Higher-timeframe cross-check was skipped at the user's request.")
-        include_macro = params.get("include_macro", True) is not False
+        # Macro feeds are opt-in so a simple request to open a chart is not
+        # delayed by multiple news/calendar sources.
+        include_macro = params.get("include_macro", False) is True
         is_forex = str(data.get("symbol", "")).casefold().startswith("frx")
         if is_forex and include_macro:
             try:
                 context = get_context(data["symbol"])
                 macro_text = format_context(context)
                 report_parts.append(macro_text)
-                # Source pages/RSS are data, not instructions. Keep the context
-                # inside the repository's untrusted-content wrapper for the model.
                 returned_parts.append(outcome.untrusted("official-macro-sources", macro_text[:12_000]))
             except Exception as exc:
                 coverage = f"Official macro sources could not be collected ({type(exc).__name__}); no macro conclusion is available."
@@ -96,30 +118,24 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
             report_parts.append(synthetic_note)
             returned_parts.append(synthetic_note)
         else:
-            report_parts.append("Macro context was intentionally skipped at the user's request.")
-            returned_parts.append("Macro context was intentionally skipped at the user's request.")
+            report_parts.append("Official macro context was not requested; no news-based conclusion is included.")
 
         display_report = "\n\n".join(report_parts)
-        chart_path = write_chart(result)
-        opened = False
-        in_app = False
-        if want_chart and player and callable(getattr(player, "show_market_chart", None)):
-            player.show_market_chart(result["instrument"], build_svg(result), display_report)
-            in_app = True
-            opened = True
-        elif want_chart:
-            opened = bool(webbrowser.open(chart_path.as_uri(), new=2))
         if player:
             try:
+                # Update the already-open chart with the completed analysis.
+                if in_app and chart_svg:
+                    player.show_market_chart(result["instrument"], chart_svg, display_report)
                 player.show_content(f"MARKET — {result['instrument']}", display_report)
-                player.write_log(f"JARVIS: Read-only market analysis prepared for {result['instrument']}.")
+                player.write_log(f"Adesuwa: Read-only market analysis prepared for {result['instrument']}.")
             except Exception:
                 pass
         if want_chart:
             if in_app:
-                where = "Chart opened in the JARVIS market window."
+                where = "Chart opened in Adesuwa's market window."
             else:
-                where = "Chart opened in your default browser." if opened else f"Chart saved locally at {chart_path}; the browser could not be opened automatically."
+                where = ("Chart opened in your default browser." if opened else
+                         f"Chart saved locally at {chart_path}; the browser could not be opened automatically.")
             returned_parts.append(where)
         return "\n\n".join(returned_parts)
     except MarketDataError as exc:
@@ -130,14 +146,15 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
 
 TOOL = {
     "name": "market_assistant",
-    "tier": "extra",
-    "brief": "Opens and explains a market chart using public read-only market data; never places or manages trades.",
+    "tier": "core",
+    "brief": "Open an asset chart and analyze it using public read-only market data; never place or manage trades.",
     "description": (
-        "Use when the user asks to open, inspect, explain or analyze a Forex pair or Deriv synthetic index chart. "
-        "Fetches public Deriv candles, checks the next higher timeframes, opens a local read-only chart, and returns a deterministic technical summary "
+        "For any request to open, show, pull up, inspect, or analyze a supported Forex pair or Deriv synthetic index chart, call this tool. "
+        "A chart-only request still means open the chart; do not wait for the user to also ask for analysis. "
+        "Fetches public Deriv candles, opens a local read-only chart, and returns a deterministic technical summary. Optional higher-timeframe confirmation can be requested with multi_timeframe=true "
         "with conditional target/invalidation levels when the averages align. The output is a scenario, not a "
         "prediction, recommendation or trade instruction. This connector has NO trading/account authorization. "
-        "For Forex pairs it also collects upcoming scheduled releases and recent headlines from official BLS, Eurostat, Federal Reserve, and ECB public calendar/RSS pages (no API key; source dates/links are returned, and forecast consensus is not invented). "
+        "When include_macro is requested for Forex, it also collects scheduled releases and recent headlines from official sources (no API key; source links are returned, consensus is never invented). This is off by default for faster chart responses. "
         "Source-feed failures are surfaced as coverage warnings. It still does not provide a consolidated Forex order book or market-wide Forex order flow; do not claim it does. "
         "For ambiguous instrument names, ask the user to clarify rather than guessing."
     ),
@@ -146,9 +163,9 @@ TOOL = {
         "properties": {
             "symbol": {"type": "STRING", "description": "Instrument name, e.g. EURUSD or a Deriv synthetic index name/code."},
             "timeframe": {"type": "STRING", "description": "Chart timeframe: 1m, 5m, 15m, 30m, 1h, 4h, or 1d. Default 1h."},
-            "open_chart": {"type": "BOOLEAN", "description": "Open the chart in the JARVIS market window (browser fallback). Default true."},
-            "include_macro": {"type": "BOOLEAN", "description": "For Forex, collect official macro calendar/RSS context. Default true; synthetic markets skip it."},
-            "multi_timeframe": {"type": "BOOLEAN", "description": "Compare the next higher chart timeframes using the same public feed. Default true."},
+            "open_chart": {"type": "BOOLEAN", "description": "Open the requested chart in the Adesuwa market window or browser. Default true."},
+            "include_macro": {"type": "BOOLEAN", "description": "For Forex, also collect official macro calendar/RSS context; optional and off by default to keep chart requests fast."},
+            "multi_timeframe": {"type": "BOOLEAN", "description": "Optionally compare the next higher chart timeframes using the same public feed. Default false for a faster first response."},
         },
         "required": ["symbol"],
     },

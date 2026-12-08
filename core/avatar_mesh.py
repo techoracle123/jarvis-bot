@@ -260,6 +260,30 @@ def _check_landmarks(verts: np.ndarray) -> None:
     assert abs(lips[0]) < 0.5, "lips are not centred"
 
 
+def _feminine_shape(verts: np.ndarray, n_head: int) -> np.ndarray:
+    """Subtly taper the lower face and soften the brow for Adesuwa's portrait.
+
+    This is a measured-geometry morph, not a replacement mesh: landmarks remain
+    attached to the same face and the cranium receives the same lower-face
+    transform so the open-mask seam stays closed. The deformation is deliberately
+    restrained; it changes the silhouette without caricaturing facial features.
+    """
+    shaped = np.array(verts, dtype=np.float64, copy=True)
+    y = shaped[:n_head, 1].copy()
+    mouth_y = float(shaped[LANDMARKS["lips_out"], 1].mean())
+    chin_y = float(y.min())
+    span = max(1e-6, mouth_y - chin_y)
+    lower = np.clip((mouth_y - y) / span, 0.0, 1.0)
+    taper = lower * lower * (3.0 - 2.0 * lower)
+    shaped[:n_head, 0] *= 1.0 - 0.14 * taper
+
+    brow_y = float(shaped[LANDMARKS["brow_l"] + LANDMARKS["brow_r"], 1].mean())
+    brow = np.exp(-((shaped[:n_head, 1] - brow_y) / 0.105) ** 2)
+    brow *= np.clip((shaped[:n_head, 2] - 0.10) / 0.32, 0.0, 1.0)
+    shaped[:n_head, 2] -= 0.012 * brow
+    return shaped
+
+
 def build_head() -> dict:
     """Assemble the full head. Called once; `get_head_mesh()` caches the result."""
     verts, faces = _load_obj(_OBJ)
@@ -276,6 +300,7 @@ def build_head() -> dict:
     scale = 2.0 / (crown - chin)
     centre = np.array([0.0, (crown + chin) * 0.5, 0.0])
     verts = (verts - centre) * scale
+    verts = _feminine_shape(verts, n_head)
 
     # Outward reference, per part: the head is star-shaped about its own centre,
     # while the neck is a tube whose outward direction is radial in x/z only.

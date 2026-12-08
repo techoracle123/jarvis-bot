@@ -101,6 +101,7 @@ from gui.widgets import (AppTiles, ArcLogo, CommandFrame, DataRow, HeaderBar,
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _mute_sig       = pyqtSignal(bool, str, str)
     _emotion_sig    = pyqtSignal(str, float)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
@@ -140,6 +141,8 @@ class MainWindow(QMainWindow):
             apply_ui_accent(_ui_color)
 
         self.setWindowTitle(f"{_display} — {APP_VERSION}")
+        self._always_on_top = bool(_cfg.get("always_on_top", False))
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._always_on_top)
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
@@ -152,6 +155,7 @@ class MainWindow(QMainWindow):
         self.on_text_command   = None
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
         self.on_interrupt      = None   # callable: () -> None — stop JARVIS mid-speech
+        self.on_mute_change    = None   # callable: (muted: bool) -> None
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
@@ -415,6 +419,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
+        self._mute_sig.connect(self._set_muted)
         self._emotion_sig.connect(self._apply_emotion)
         self._content_sig.connect(self._show_content)
         self._market_chart_sig.connect(self._show_market_chart)
@@ -1165,6 +1170,28 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
+    def _toggle_always_on_top(self):
+        self._always_on_top = not self._always_on_top
+        try:
+            from memory.config_manager import update_config
+            update_config(always_on_top=self._always_on_top)
+        except Exception as exc:
+            self._log.append_log(f"ERR: Pin setting could not be saved — {exc}")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._always_on_top)
+        self.show()
+        if self._always_on_top:
+            self.raise_()
+            self.activateWindow()
+        self._refresh_pin_btn()
+
+    def _refresh_pin_btn(self):
+        if not hasattr(self, "_pin_btn"):
+            return
+        state = "ON" if self._always_on_top else "OFF"
+        self._pin_btn.setText(f"📌  KEEP WINDOW ON TOP: {state}")
+        self._pin_btn.setStyleSheet(btn_css("choice" if self._always_on_top else "off"))
+        self._pin_btn.setToolTip("Keep Adesuwa above other windows. Toggle off to let other apps cover it.")
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_side_columns()
@@ -1723,6 +1750,10 @@ class MainWindow(QMainWindow):
 
         fs_btn = _row(QPushButton("⛶  FULLSCREEN  [F11]"), self._BTN_DIM)
         fs_btn.clicked.connect(self._toggle_fullscreen)
+
+        self._pin_btn = _row(QPushButton())
+        self._pin_btn.clicked.connect(self._toggle_always_on_top)
+        self._refresh_pin_btn()
 
         self._brief_btn = _row(QPushButton())
         self._brief_btn.clicked.connect(self._toggle_brief)
@@ -3208,7 +3239,7 @@ class MainWindow(QMainWindow):
         self._video_auto_muted = False
         self._set_muted(not self._muted)
 
-    def _set_muted(self, muted: bool, note: str = ""):
+    def _set_muted(self, muted: bool, note: str = "", source: str = "ui"):
         muted = bool(muted)
         if muted == self._muted:
             return
@@ -3221,6 +3252,11 @@ class MainWindow(QMainWindow):
         else:
             self._apply_state("LISTENING")
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
+        if self.on_mute_change:
+            try:
+                self.on_mute_change(muted, source)
+            except Exception:
+                pass
 
     def _style_mute_btn(self):
         if self._muted:
