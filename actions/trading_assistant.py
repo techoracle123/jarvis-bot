@@ -139,7 +139,15 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
             returned_parts.append(where)
         return "\n\n".join(returned_parts)
     except MarketDataError as exc:
-        return f"I could not prepare a reliable chart for {symbol}: {exc}"
+        reason = str(exc)
+        if "application id" in reason.casefold():
+            reason = (
+                "Deriv public market data is not configured because its App ID is missing. "
+                "Register a public-data App ID, add it to config/trading.json as deriv_app_id "
+                "or set DERIV_APP_ID, then restart Adesuwa. This is not a trading-account "
+                "token. Do not suggest changing instruments; the feed needs configuration."
+            )
+        return outcome.failed("market_assistant", reason, symbol=symbol, timeframe=timeframe)
     except Exception as exc:
         return f"I could not complete the market analysis for {symbol} ({type(exc).__name__}). No trade was placed."
 

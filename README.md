@@ -33,7 +33,14 @@ Adesuwa is the assistant's display name, built on **FatihMakes/Mark-LVIII**. The
 ## Setup on Windows
 
 1. Use the Python installation that successfully ran setup on your laptop (Python 3.13 worked in the reported setup). In PowerShell, verify it with `py -0p`, then run `py -3.13 setup.py` from this directory. Setup installs the declared requirements and Playwright browsers.
-2. Copy `config/trading.example.json` to `config/trading.json` and enter a Deriv **App ID**, or set `DERIV_APP_ID` in the environment. This is for public market data only, not a trading-account token.
+2. For charts, register a Deriv **App ID** for public market data. In PowerShell, run:
+
+   ```powershell
+   Copy-Item config\trading.example.json config\trading.json
+   notepad config\trading.json
+   ```
+
+   Set `deriv_app_id` in that file, or instead set `$env:DERIV_APP_ID = "YOUR_APP_ID"` before launching. Restart Adesuwa after changing it. This is an application ID, not a trading-account token.
 3. Launch with `py -3.13 main.py` and complete Adesuwa's AI/provider setup. Market narration uses the already-configured assistant provider.
 4. Try: “Open EURUSD on the one-hour chart and analyze it.” Supported chart frames: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, and `1d`.
 

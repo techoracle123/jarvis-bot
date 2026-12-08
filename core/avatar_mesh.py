@@ -275,12 +275,12 @@ def _feminine_shape(verts: np.ndarray, n_head: int) -> np.ndarray:
     span = max(1e-6, mouth_y - chin_y)
     lower = np.clip((mouth_y - y) / span, 0.0, 1.0)
     taper = lower * lower * (3.0 - 2.0 * lower)
-    shaped[:n_head, 0] *= 1.0 - 0.14 * taper
+    shaped[:n_head, 0] *= 1.0 - 0.24 * taper
 
     brow_y = float(shaped[LANDMARKS["brow_l"] + LANDMARKS["brow_r"], 1].mean())
     brow = np.exp(-((shaped[:n_head, 1] - brow_y) / 0.105) ** 2)
     brow *= np.clip((shaped[:n_head, 2] - 0.10) / 0.32, 0.0, 1.0)
-    shaped[:n_head, 2] -= 0.012 * brow
+    shaped[:n_head, 2] -= 0.020 * brow
     return shaped
 
 

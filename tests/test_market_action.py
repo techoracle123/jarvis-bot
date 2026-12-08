@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from actions import trading_assistant
 from providers.schema import CORE_TOOLS, budget
+from trading.market_data import MarketDataError
 
 
 class FakePlayer:
@@ -36,6 +37,15 @@ def fixture_candles(frame_seconds: int, slope: float = 0.0001):
 
 
 class MarketActionTests(unittest.TestCase):
+    @patch("actions.trading_assistant.DerivPublicData",
+           side_effect=MarketDataError("Deriv market data needs an application ID."))
+    def test_missing_deriv_app_id_returns_actionable_setup_not_symbol_retry(self, _provider):
+        result = trading_assistant.market_assistant({"symbol": "EURUSD"})
+        self.assertIn("status=failed", result)
+        self.assertIn("config/trading.json", result)
+        self.assertIn("not a trading-account token", result)
+        self.assertIn("Do not suggest changing instruments", result)
+
     def test_local_small_model_budget_keeps_market_tool(self):
         declarations = [{"name": name, "description": "tool", "parameters": {"type": "OBJECT", "properties": {}}}
                         for name in CORE_TOOLS]
