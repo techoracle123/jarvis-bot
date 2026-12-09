@@ -1,8 +1,9 @@
-"""Transparent, deterministic chart summaries and conditional scenarios.
+"""Transparent chart summaries, conditional scenarios, and experimental projections.
 
-This is descriptive technical analysis, not a price-prediction model. It never
-emits probabilities or trading instructions. A language model can narrate this
-structured result but must not invent a target or claim certainty.
+The forecast is a deterministic recent-price extrapolation with a rolling
+historical audit, not a calibrated probability or trading instruction. A
+language model can narrate this structured result but must not invent targets
+or claim certainty.
 """
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from statistics import mean
 from typing import Any
+
+from trading.forecast import detect_patterns, price_projection, train_quant_model
 
 
 @dataclass(frozen=True)
@@ -90,7 +93,7 @@ def _time(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def analyze(market: dict[str, Any]) -> dict[str, Any]:
+def analyze(market: dict[str, Any], *, include_quant_model: bool = False) -> dict[str, Any]:
     candles = list(market.get("candles") or [])
     if not candles:
         raise ValueError("There are no candles to analyze.")
@@ -149,6 +152,8 @@ def analyze(market: dict[str, Any]) -> dict[str, Any]:
         condition = "Wait for clearer structure; the 20- and 50-period averages do not confirm a directional alignment."
 
     latest = complete_candles[-1]
+    patterns = detect_patterns(complete_candles)
+    has_pattern = not any(item.startswith(("No supported", "Insufficient")) for item in patterns)
     scenario = None
     if bias != "mixed / range-bound or insufficient trend evidence" and quote_fresh:
         scenario = Scenario(bias, condition, target, invalidation,
@@ -184,10 +189,15 @@ def analyze(market: dict[str, Any]) -> dict[str, Any]:
         "scenario": scenario,
         "scenario_note": scenario_note,
         "candles": candles,
+        "patterns": patterns,
+        "pattern_marker_epoch": int(latest["epoch"]) if has_pattern else None,
+        "forecast": price_projection(complete_candles),
+        **({"quant_model": train_quant_model(complete_candles)} if include_quant_model else {}),
         "digits": digits,
         "scope_note": (
-            "This is a conditional technical scenario, not a prediction or trade instruction. "
-            "The fallback target/invalidation uses a simple ATR multiple, not a calibrated probability."
+            "Experimental recent-price projections and conditional technical scenarios are uncertain research aids, "
+            "not calibrated probabilities, personalized financial advice, or trade instructions. "
+            "The ATR envelope is not a confidence interval."
         ),
         "macro_note": "Macro and official-news context is supplied separately when available; it is not blended into the technical indicator calculations.",
         "orderflow_note": (
@@ -219,6 +229,48 @@ def format_report(result: dict[str, Any]) -> str:
         f"SMA 20: {_fmt(result.get('sma20'), digits)} · SMA 50: {_fmt(result.get('sma50'), digits)} · "
         f"RSI 14: {_fmt(result.get('rsi14'), 1)} · ATR 14: {_fmt(result.get('atr14'), digits)}",
     ]
+    patterns = result.get("patterns") or []
+    lines.extend(["", "Pattern scan (completed candles; descriptive, not predictive):"])
+    lines.extend(f"• {pattern}" for pattern in patterns[:4])
+    forecast = result.get("forecast") or {}
+    if forecast.get("available"):
+        horizon = forecast["horizon_bars"]
+        lines.append("")
+        lines.append(f"Experimental {horizon}-bar projection: {_fmt(forecast.get('point_estimate'), digits)} "
+                     f"({forecast.get('method')}; not a reliable promise or trade signal).")
+        if forecast.get("range_low") is not None and forecast.get("range_high") is not None:
+            lines.append(f"ATR-scaled scenario envelope: {_fmt(forecast['range_low'], digits)}–"
+                         f"{_fmt(forecast['range_high'], digits)}; this is not a confidence interval.")
+        if forecast.get("validation_origins"):
+            lines.append(f"Rolling historical audit: {forecast['validation_origins']} origins · "
+                         f"directional hit rate {_fmt(forecast.get('directional_hit_rate_pct'), 1)}% · "
+                         f"model MAE {_fmt(forecast.get('model_mae_pct'), 3)}% vs naive last-price MAE "
+                         f"{_fmt(forecast.get('naive_mae_pct'), 3)}%. "
+                         f"{'Beat' if forecast.get('beats_naive_in_sample') else 'Did not beat'} the naive baseline "
+                         "in this historical sample; this does not forecast future performance.")
+    else:
+        lines.append(f"Experimental projection unavailable: {forecast.get('note', 'insufficient data')}.")
+    model = result.get("quant_model") or {}
+    if model.get("available"):
+        lines.append("")
+        lines.append(f"Historical quant model: {model['model']} trained on {model['fit_origins']} origins "
+                     f"({model['training_origins']} labelled origins available); predicts whether close is higher "
+                     f"after {model['horizon_bars']} bars.")
+        lines.append(f"Current uncalibrated up-score: {_fmt(model.get('up_score_pct'), 1)}% — a model score, "
+                     "not a real-world probability.")
+        lines.append(f"Chronological holdout: {model['test_origins']} samples · accuracy "
+                     f"{_fmt(model.get('test_accuracy_pct'), 1)}% · majority baseline "
+                     f"{_fmt(model.get('test_majority_baseline_pct'), 1)}% · 3-bar momentum baseline "
+                     f"{_fmt(model.get('test_momentum_baseline_pct'), 1)}% · Brier score "
+                     f"{_fmt(model.get('test_brier_score'), 3)}. No random shuffling; split-boundary labels were purged.")
+        weights = model.get("standardized_feature_weights") or {}
+        if weights:
+            leading = sorted(weights.items(), key=lambda pair: abs(pair[1]), reverse=True)[:3]
+            lines.append("Largest standardized model weights: " + " · ".join(
+                f"{name} {value:+.3f}" for name, value in leading) + "; associations are not causal evidence.")
+        lines.append(model.get("note", ""))
+    elif model:
+        lines.append(f"Historical quant model unavailable: {model.get('note', 'insufficient candles')}.")
     scenario = result.get("scenario")
     if scenario:
         lines.extend([

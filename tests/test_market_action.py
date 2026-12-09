@@ -41,6 +41,19 @@ def fixture_candles(frame_seconds: int, slope: float = 0.0001):
 
 
 class MarketActionTests(unittest.TestCase):
+    def test_live_tick_updates_current_ohlc_without_filling_gaps(self):
+        from actions.trading_assistant import _merge_tick_candle
+        original = [{"epoch": 3600, "open": 1.0, "high": 1.1, "low": .9, "close": 1.0}]
+        updated = _merge_tick_candle(original, 3610, 1.05, 3600)
+        self.assertEqual(updated[-1], {"epoch": 3600, "open": 1.0,
+                                       "high": 1.1, "low": .9, "close": 1.05})
+        self.assertEqual(original[-1]["close"], 1.0)
+        next_bar = _merge_tick_candle(updated, 10810, 1.2, 3600)
+        self.assertEqual(len(next_bar), 2)  # no synthetic candles for the gap
+        self.assertEqual(next_bar[-1], {"epoch": 10800, "open": 1.2,
+                                        "high": 1.2, "low": 1.2, "close": 1.2})
+        self.assertEqual(original[-1]["close"], 1.0)  # input history is not mutated
+
     @patch("actions.trading_assistant.DerivPublicData",
            side_effect=MarketDataError("Could not reach public market data."))
     def test_public_market_data_failure_is_not_misreported_as_missing_app_id(self, _provider):
@@ -166,7 +179,7 @@ class MarketActionTests(unittest.TestCase):
             self.assertTrue(active.stopped)
             self.assertIsNone(trading_assistant._LIVE_WATCHER)
 
-    def test_live_tick_updates_quote_marker_without_replacing_snapshot_candles(self):
+    def test_live_ticks_update_quote_and_forming_candle_without_mutating_history(self):
         now = int(time.time())
         rows = fixture_candles(3600)
         market = {
@@ -202,8 +215,10 @@ class MarketActionTests(unittest.TestCase):
 
         self.assertEqual(socket.sent[0]["ticks"], "frxEURUSD")
         self.assertEqual(captured[0]["current_quote"], 1.23456)
-        self.assertEqual(captured[0]["candles"], market["candles"])
-        self.assertIn("Live tick stream is active", player.chart[2])
+        self.assertEqual(len(captured[0]["candles"]), len(market["candles"]) + 1)
+        self.assertEqual(captured[0]["candles"][-1]["close"], 1.23456)
+        self.assertEqual(market["candles"], rows)  # source snapshot remains immutable
+        self.assertIn("current candle OHLC update", player.chart[2])
 
     def test_higher_timeframe_summary_uses_shared_read_only_symbol(self):
         class Provider:

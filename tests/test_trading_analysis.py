@@ -39,7 +39,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertGreater(result["scenario"].target, result["latest_close"])
         self.assertLess(result["scenario"].invalidation, result["latest_close"])
         report = format_report(result)
-        self.assertIn("not a prediction", report)
+        self.assertIn("not calibrated probabilities", report)
         self.assertIn("Current Deriv quote", report)
         self.assertNotIn("% likely", report)
 
@@ -67,7 +67,11 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("scenario target", svg)
         self.assertIn("SMA 20", svg)
         self.assertIn("live quote", svg)
+        self.assertIn("data-price-min", svg)
+        self.assertIn("data-time-start", svg)
+        self.assertIn("PATTERN", svg)
         self.assertIn("&lt;test&gt;", svg)
+        self.assertIn("Experimental 3-bar projection", format_report(result))
         with tempfile.TemporaryDirectory() as tmp:
             path = write_chart(result, Path(tmp))
             self.assertTrue(path.is_file())

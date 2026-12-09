@@ -20,18 +20,48 @@ _LIVE_WATCHER_LOCK = threading.Lock()
 _LIVE_WATCHER = None
 
 
-class _LiveQuoteWatcher:
-    """Keep the in-app quote line current while its chart window is open.
+def _merge_tick_candle(candles: list[dict], epoch: int, quote: float,
+                       granularity: int) -> list[dict]:
+    """Update the tick's current OHLC bucket without fabricating missing bars."""
+    if not candles or granularity <= 0 or epoch <= 0 or not math.isfinite(quote):
+        return list(candles)
+    bucket = epoch - (epoch % granularity)
+    rows = [dict(row) for row in candles]
+    try:
+        last_epoch = int(rows[-1].get("epoch") or 0)
+    except (TypeError, ValueError):
+        return rows
+    if bucket < last_epoch:
+        return rows  # delayed/out-of-order tick; never rewrite historical bars
+    if bucket == last_epoch:
+        bar = rows[-1]
+        bar["high"] = max(float(bar["high"]), quote)
+        bar["low"] = min(float(bar["low"]), quote)
+        bar["close"] = quote
+    else:
+        rows.append({"epoch": bucket, "open": quote, "high": quote,
+                     "low": quote, "close": quote})
+    return rows[-500:]
 
-    Candle history and indicator levels remain the verified snapshot from the
-    chart request; this stream updates only the current quote, never invents new
-    OHLC bars or recalculates a scenario from ticks alone.
+
+class _LiveQuoteWatcher:
+    """Stream public ticks into the quote and current OHLC candle while open.
+
+    Only tick-built current bars are updated; gaps are not filled with invented
+    candles. The analyzer excludes the still-forming bar from indicator values.
     """
 
     def __init__(self, provider, market: dict, supplemental: str, player):
         self._provider = provider
         self._market = dict(market)
-        self._base_result = analyze(self._market)
+        self._market["candles"] = list(market.get("candles") or [])
+        try:
+            self._last_tick_epoch = int((market.get("quote") or {}).get("epoch") or 0)
+        except (TypeError, ValueError, OverflowError):
+            self._last_tick_epoch = 0
+        self._base_result = analyze(self._market, include_quant_model=True)
+        self._last_model_epoch = self._base_result.get("last_candle_epoch")
+        self._quant_model = self._base_result.get("quant_model")
         self._supplemental = supplemental.strip()
         self._player = player
         self._stop = threading.Event()
@@ -72,10 +102,28 @@ class _LiveQuoteWatcher:
                 "ticks": self._market["symbol"], "subscribe": 1, "req_id": 4,
             }))
             last_draw = 0.0
+            last_status = 0.0
+            last_tick_epoch = self._last_tick_epoch
             while not self._stop.is_set():
                 try:
                     raw = await asyncio.wait_for(socket.recv(), timeout=1.0)
                 except asyncio.TimeoutError:
+                    now = time.time()
+                    # Keep the on-screen freshness truthful if the feed goes
+                    # quiet: mark the quote stale instead of leaving a live label.
+                    if last_tick_epoch and now - last_tick_epoch > 10 and now - last_status > 10:
+                        stale_market = dict(self._market)
+                        stale_market["received_epoch"] = now
+                        stale = analyze(stale_market, include_quant_model=False)
+                        stale["quant_model"] = self._quant_model
+                        note = ("\n\nNo new Deriv tick has arrived for "
+                                f"{now-last_tick_epoch:.0f} seconds. The quote is not live; "
+                                "wait for the feed to recover or close the chart.")
+                        if self._supplemental:
+                            note += "\n\n" + self._supplemental
+                        self._player.show_market_chart(
+                            stale["instrument"], build_svg(stale), format_report(stale) + note)
+                        last_status = now
                     continue
                 response = json.loads(raw)
                 if not isinstance(response, dict):
@@ -87,36 +135,43 @@ class _LiveQuoteWatcher:
                 if not isinstance(tick, dict) or tick.get("quote") is None:
                     continue
                 now = time.time()
-                if now - last_draw < 0.5:
-                    continue
                 try:
                     quote = float(tick["quote"])
                     epoch = int(tick.get("epoch") or 0)
-                    if not math.isfinite(quote) or quote <= 0 or epoch <= 0:
+                    if not math.isfinite(quote) or quote <= 0 or epoch <= 0 or epoch < last_tick_epoch:
                         continue
+                    last_tick_epoch = epoch
+                    self._last_tick_epoch = epoch
                 except (TypeError, ValueError, OverflowError):
                     continue
+                granularity = int(self._market.get("granularity") or 0)
+                self._market["candles"] = _merge_tick_candle(
+                    self._market.get("candles") or [], epoch, quote, granularity)
                 try:
                     pip_size = int(tick.get("pip_size") or self._base_result["digits"])
                 except (TypeError, ValueError, OverflowError):
                     pip_size = int(self._base_result["digits"])
-                live_result = dict(self._base_result)
-                live_result.update({
-                    "current_quote": quote,
-                    "quote_epoch": epoch,
-                    "quote_age_seconds": max(0.0, now - epoch),
-                    "quote_fresh": now - epoch <= 120,
-                    "received_epoch": now,
-                    "digits": pip_size,
-                })
+                self._market["quote"] = {
+                    "quote": quote, "epoch": epoch, "pip_size": pip_size,
+                }
+                self._market["received_epoch"] = now
+                if now - last_draw < 0.75:
+                    continue
+                live_result = analyze(self._market, include_quant_model=False)
+                if live_result.get("last_candle_epoch") != self._last_model_epoch:
+                    live_result = analyze(self._market, include_quant_model=True)
+                    self._last_model_epoch = live_result.get("last_candle_epoch")
+                    self._quant_model = live_result.get("quant_model")
+                else:
+                    live_result["quant_model"] = self._quant_model
                 svg = build_svg(live_result)
                 report = format_report(live_result)
                 if self._supplemental:
                     report += "\n\n" + self._supplemental
                 report += (
-                    "\n\nLive tick stream is active. The quote marker updates as ticks "
-                    "arrive; candle history and technical levels remain the original "
-                    "snapshot until a new analysis is requested."
+                    "\n\nLive tick stream is active: the quote and current candle OHLC "
+                    "update as ticks arrive. Indicators and pattern/forecast calculations "
+                    "use completed candles only; missing bars are not fabricated."
                 )
                 self._player.show_market_chart(
                     live_result["instrument"], svg, report)
@@ -168,7 +223,7 @@ def _higher_timeframe_summary(provider: DerivPublicData, market: dict) -> str:
         data = provider.candles_resolved(market["symbol"], market["display_name"], frame, bars=160)
         data["quote"] = market.get("quote")
         data["received_epoch"] = time.time()
-        summary = analyze(data)
+        summary = analyze(data, include_quant_model=False)
         digits = int(summary.get("digits", 5))
         trend = summary.get("technical_bias", "not available")
         sma20, sma50 = summary.get("sma20"), summary.get("sma50")
@@ -203,8 +258,8 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
         return "Which market should I open—for example EURUSD or a Deriv synthetic index?"
     try:
         provider = DerivPublicData()
-        data = provider.candles(symbol, timeframe=timeframe, bars=180)
-        result = analyze(data)
+        data = provider.candles(symbol, timeframe=timeframe, bars=500)
+        result = analyze(data, include_quant_model=True)
         technical_report = format_report(result)
 
         # Make the visual appear as soon as price history is ready. The more
@@ -300,11 +355,9 @@ TOOL = {
     "tier": "core",
     "brief": "Open an asset chart and analyze it using public read-only market data; never place or manage trades.",
     "description": (
-        "For any request to open, show, pull up, inspect, or analyze a supported Forex pair or Deriv synthetic index chart, call this tool. "
+        "For any request to open, show, inspect, analyze, or train/retrain the quant model for a supported Forex pair or Deriv synthetic index, call this tool. For train-only requests set open_chart=false. "
         "A chart-only request still means open the chart; do not wait for the user to also ask for analysis. "
-        "Fetches public Deriv candles, opens a local read-only chart, and returns a deterministic technical summary. The in-app chart subscribes to Deriv's public tick WebSocket by default: only the live quote marker updates, while candle history and technical levels remain the fetched snapshot; set live_updates=false for a one-time view. The subscription ends when the chart closes. Optional higher-timeframe confirmation can be requested with multi_timeframe=true "
-        "with conditional target/invalidation levels when the averages align. The output is a scenario, not a "
-        "prediction, recommendation or trade instruction. This connector has NO trading/account authorization. "
+        "Fetches up to 500 public Deriv candles. It fits a deterministic L2 logistic direction model from completed-bar returns, momentum, RSI, volatility and candle shape; uses a purged chronological train/validation/test split; reports accuracy/Brier metrics against majority and momentum baselines; and shows an explicitly uncalibrated current model score. The model refits on each analysis and does not persist or self-train on live ticks. It also reports rule-based patterns and a separate experimental trend projection. The in-app chart streams ticks into live quote and forming candle OHLC; indicators use completed bars. It supports wheel zoom, drag pan and crosshair price/time inspection. When asked for a view, discuss conditional bullish/bearish/range scenarios rather than refusing merely because the topic is financial. Scores are not real-world probabilities or personal suitability advice; never promise outcomes or invent data. No account access or order path exists. "
         "When include_macro is requested for Forex, it also collects scheduled releases and recent headlines from official sources (no API key; source links are returned, consensus is never invented). This is off by default for faster chart responses. "
         "Source-feed failures are surfaced as coverage warnings. It still does not provide a consolidated Forex order book or market-wide Forex order flow; do not claim it does. "
         "For ambiguous instrument names, ask the user to clarify rather than guessing."
@@ -314,10 +367,10 @@ TOOL = {
         "properties": {
             "symbol": {"type": "STRING", "description": "Instrument name, e.g. EURUSD or a Deriv synthetic index name/code."},
             "timeframe": {"type": "STRING", "description": "Chart timeframe: 1m, 5m, 15m, 30m, 1h, 4h, or 1d. Default 1h."},
-            "open_chart": {"type": "BOOLEAN", "description": "Open the requested chart in the Adesuwa market window or browser. Default true."},
+            "open_chart": {"type": "BOOLEAN", "description": "Open the chart. Set false for a model-training/analysis-only request. Default true."},
             "include_macro": {"type": "BOOLEAN", "description": "For Forex, also collect official macro calendar/RSS context; optional and off by default to keep chart requests fast."},
             "multi_timeframe": {"type": "BOOLEAN", "description": "Optionally compare the next higher chart timeframes using the same public feed. Default false for a faster first response."},
-            "live_updates": {"type": "BOOLEAN", "description": "Keep the in-app chart's quote marker updated from Deriv's public tick stream while the chart remains open. Candle history is not streamed or changed. Default true; set false for a one-time snapshot."},
+            "live_updates": {"type": "BOOLEAN", "description": "Stream the in-app chart's live quote and current candle OHLC from Deriv while open. Indicators use completed bars only. Default true; set false for a one-time snapshot."},
         },
         "required": ["symbol"],
     },

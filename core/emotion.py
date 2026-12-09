@@ -5,6 +5,14 @@ import re
 
 # Phrase-level cues avoid reacting to incidental single words in factual speech.
 _CUES = (
+    ("amused", (
+        "that's funny", "that is funny", "that's hilarious", "that is hilarious",
+        "that made me laugh", "haha", "ha, that's",
+    )),
+    ("skeptical", (
+        "i'm not convinced", "i am not convinced", "that seems unlikely",
+        "i doubt that", "are you sure about that",
+    )),
     ("sad", (
         "sorry for your loss", "my condolences", "sorry to hear that",
         "sorry you're going through", "sorry you are going through",

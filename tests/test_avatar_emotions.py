@@ -67,6 +67,12 @@ class AvatarEmotionTests(unittest.TestCase):
         self.assertEqual(surprised._mood, "surprised")
         self.assertGreater(surprised._mouth, neutral._mouth)
 
+    def test_amused_expression_has_a_smile_and_expressive_jaw(self):
+        face, vertices = self._pose_for("amused")
+        self.assertEqual(face._mood, "amused")
+        self.assertGreater(face._mouth, 0.0)
+        self.assertTrue(np.isfinite(vertices).all())
+
     def test_unknown_emotion_safely_returns_to_neutral(self):
         face, _ = self._pose_for("not-a-mood")
         self.assertEqual(face._mood, "neutral")

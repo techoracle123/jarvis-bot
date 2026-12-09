@@ -50,8 +50,11 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if re.match(r"^(?:unmute (?:the )?(?:mic|microphone)|resume listening|start listening again|listen again)\b", value):
         return VoiceCommand("unmute_mic")
 
-    if re.match(r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet)\b", value):
+    if re.match(r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet|what's up|what is up)\b", value):
         return VoiceCommand("resume_output")
+
+    if re.match(r"^(?:stay in listening mode|listen only|listen quietly|quietly listen|keep listening but stay quiet|don't respond until i say|do not respond until i say|stay quiet and listen)\b", value):
+        return VoiceCommand("listen_only_on")
 
     if re.match(r"^(?:stop listening|pause listening|don't listen|do not listen|mute (?:the )?(?:mic|microphone)|mute for|go mute|go to sleep|sleep now|sleep for)\b", value):
         return VoiceCommand("mute_mic", _duration(value, 300))

@@ -350,6 +350,26 @@ class JarvisUI:
         self._win._video_open_sig.emit(str(source or ""), str(title or ""),
                                        bool(muted), str(audio_source or ""))
 
+    def play_music(self, path: str, title: str = "") -> None:
+        """Thread-safe: start a local background audio track; mic stays open."""
+        self._win._music_open_sig.emit(str(path or ""), str(title or ""), False)
+
+    def play_music_stream(self, url: str, title: str = "") -> None:
+        """Thread-safe: play a validated online radio stream in the background."""
+        self._win._music_open_sig.emit(str(url or ""), str(title or ""), True)
+
+    def stop_music(self) -> None:
+        """Thread-safe: stop background music."""
+        self._win._music_stop_sig.emit()
+
+    def pause_music(self, paused: bool = True) -> None:
+        """Thread-safe: pause/resume background music."""
+        self._win._music_pause_sig.emit(bool(paused))
+
+    def set_music_duck(self, ducked: bool) -> None:
+        """Thread-safe: lower background music while Adesuwa speaks."""
+        self._win._music_duck_sig.emit(bool(ducked))
+
     def show_image(self, path: str, title: str = "") -> None:
         """Thread-safe: put a still picture where the avatar normally is.
 

@@ -118,6 +118,10 @@ class MainWindow(QMainWindow):
     _video_mute_sig  = pyqtSignal(bool)
     _video_seek_sig  = pyqtSignal(float, bool)          # seconds, relative
     _video_pause_sig = pyqtSignal(bool)
+    _music_open_sig = pyqtSignal(str, str, bool)
+    _music_stop_sig = pyqtSignal()
+    _music_pause_sig = pyqtSignal(bool)
+    _music_duck_sig = pyqtSignal(bool)
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
@@ -359,6 +363,23 @@ class MainWindow(QMainWindow):
             self._video_sound_out = None
             self._video_sync = None
 
+        # Background music has its own audio-only player and never takes over
+        # the HUD surface or closes the microphone. Its conservative default
+        # level leaves room for speech; the voice path ducks it while talking.
+        self._music_on = False
+        self._music_paused = False
+        self._music_ducked = False
+        self._music_volume = 0.20
+        if HAVE_VIDEO:
+            self._music_output = QAudioOutput(self)
+            self._music_output.setVolume(self._music_volume)
+            self._music_player = QMediaPlayer(self)
+            self._music_player.setAudioOutput(self._music_output)
+            self._music_player.errorOccurred.connect(self._on_music_error)
+        else:
+            self._music_output = None
+            self._music_player = None
+
         # Stack: 0 = animated HUD, 1 = live camera, 2 = video
         self._hud_cam_stack = QStackedWidget()
         self._hud_cam_stack.addWidget(self.hud)
@@ -439,6 +460,10 @@ class MainWindow(QMainWindow):
         self._video_mute_sig.connect(self._on_video_mute)
         self._video_seek_sig.connect(self._on_video_seek)
         self._video_pause_sig.connect(self._on_video_pause)
+        self._music_open_sig.connect(self._on_music_open)
+        self._music_stop_sig.connect(self._on_music_stop)
+        self._music_pause_sig.connect(self._on_music_pause)
+        self._music_duck_sig.connect(self._on_music_duck)
         self._clipboard_sig.connect(self._show_clipboard_panel)
         self._wake_dl_sig.connect(self._on_wake_install_done)
         self._quiz_sig.connect(self._show_quiz)
@@ -2027,31 +2052,100 @@ class MainWindow(QMainWindow):
     }
     _JOB_PHASES = ("reading", "planning", "writing", "checking", "testing")
 
-    def _show_market_chart(self, title: str, svg: str, report: str):
-        """Render the market chart on the Qt main thread."""
+    def _on_music_open(self, path: str, title: str, online: bool = False) -> None:
+        """Play local audio or a direct internet-radio stream without taking the HUD or mic."""
+        if not self._music_player:
+            self._log.append_log("SYS: Background music needs Qt Multimedia support.")
+            return
         try:
-            from PyQt6.QtCore import QByteArray
-            from PyQt6.QtSvgWidgets import QSvgWidget
-            from PyQt6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout
+            if online:
+                media_url = QUrl(str(path))
+                if not media_url.isValid() or media_url.scheme().casefold() not in {"http", "https"}:
+                    raise ValueError("Only validated HTTP(S) radio streams are supported")
+                title_text = title or media_url.host()
+            else:
+                target = Path(path).expanduser().resolve(strict=True)
+                media_url = QUrl.fromLocalFile(str(target))
+                title_text = title or target.name
+            self._music_player.stop()
+            self._music_player.setSource(media_url)
+            self._music_on = True
+            self._music_paused = False
+            self._music_output.setVolume(self._music_volume * (0.25 if self._music_ducked else 1.0))
+            self._music_player.play()
+            self._log.append_log(f"SYS: Background music started — {title_text}.")
+        except Exception as exc:
+            self._music_on = False
+            self._log.append_log(f"SYS: Music could not be opened ({type(exc).__name__}).")
+
+    def _on_music_stop(self) -> None:
+        if self._music_player:
+            self._music_player.stop()
+            self._music_player.setSource(QUrl())
+        self._music_on = self._music_paused = False
+
+    def _on_music_pause(self, paused: bool) -> None:
+        if not self._music_player or not self._music_on:
+            return
+        self._music_player.pause() if paused else self._music_player.play()
+        self._music_paused = bool(paused)
+
+    def _on_music_duck(self, ducked: bool) -> None:
+        self._music_ducked = bool(ducked)
+        if self._music_output:
+            self._music_output.setVolume(self._music_volume * (0.25 if ducked else 1.0))
+
+    def _on_music_error(self, *_args) -> None:
+        self._music_on = False
+        try:
+            message = self._music_player.errorString() if self._music_player else "unknown playback error"
+            self._log.append_log(f"SYS: Background music playback failed — {message[:180]}.")
+        except Exception:
+            pass
+
+    def _show_market_chart(self, title: str, svg: str, report: str):
+        """Render a clean, zoomable/pannable market chart on the Qt thread."""
+        try:
+            from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+            from gui.market_chart import InteractiveMarketChart
 
             dialog = getattr(self, "_market_chart_dialog", None)
             if dialog is None:
                 dialog = QDialog(self)
-                dialog.setMinimumSize(880, 620)
+                dialog.setMinimumSize(980, 730)
                 layout = QVBoxLayout(dialog)
-                chart = QSvgWidget(dialog)
-                chart.setMinimumHeight(390)
+                layout.setContentsMargins(12, 12, 12, 12)
+                layout.setSpacing(8)
+                chart = InteractiveMarketChart(dialog)
+                help_row = QHBoxLayout()
+                hint = QLabel("Wheel: zoom  ·  drag: pan  ·  double-click: reset")
+                hint.setStyleSheet(f"color: {C.TEXT_DIM}; padding: 2px 4px;")
+                help_row.addWidget(hint)
+                help_row.addStretch()
+                coords = QLabel("Move over the plot to inspect price and time")
+                coords.setStyleSheet(f"color: {C.PRI}; padding: 2px 4px;")
+                coords.setMinimumWidth(340)
+                help_row.addWidget(coords)
+                reset = QPushButton("RESET VIEW")
+                reset.clicked.connect(chart.reset_view)
+                help_row.addWidget(reset)
+                chart.coordinatesChanged.connect(coords.setText)
                 details = QPlainTextEdit(dialog)
                 details.setReadOnly(True)
-                details.setMaximumHeight(190)
+                details.setMaximumHeight(205)
                 layout.addWidget(chart, 1)
+                layout.addLayout(help_row)
                 layout.addWidget(details)
                 dialog._jarvis_chart = chart
                 dialog._jarvis_details = details
                 dialog.finished.connect(self._stop_market_live_updates)
                 self._market_chart_dialog = dialog
-            dialog.setWindowTitle(f"Adesuwa Market — {str(title)[:100]}")
-            dialog._jarvis_chart.load(QByteArray(str(svg).encode("utf-8")))
+            new_title = f"Adesuwa Market — {str(title)[:100]}"
+            changed_market = dialog.windowTitle() != new_title
+            dialog.setWindowTitle(new_title)
+            dialog._jarvis_chart.set_svg(str(svg))
+            if changed_market:
+                dialog._jarvis_chart.reset_view()
             dialog._jarvis_details.setPlainText(str(report)[:8000])
             dialog.show()
             dialog.raise_()

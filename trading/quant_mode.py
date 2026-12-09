@@ -91,7 +91,7 @@ def _scan_once(provider: DerivPublicData, stop_event: threading.Event) -> tuple[
                             other.cancel()
                 try:
                     market = future.result()
-                    result = analyze(market)
+                    result = analyze(market, include_quant_model=False)
                     candles = list(market.get("candles") or [])
                     profile = market_profile(candles)
                     quality = quality_report(candles, int(market.get("granularity") or 0))

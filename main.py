@@ -616,6 +616,7 @@ class JarvisLive:
         self._voice_mute_generation = 0
         self._quiet_until          = 0.0
         self._quiet_turn           = False
+        self._listen_only          = False
         self._barge_gate           = BargeInGate()
         self._barge_fired          = False
         self._barge_lock           = threading.Lock()
@@ -1299,6 +1300,10 @@ class JarvisLive:
             # still needs it to recognise our own voice. It is dropped when the
             # tail expires. What the guard learned about the room always stays.
             self._out_level = 0.0
+        try:
+            self.ui.set_music_duck(bool(value))
+        except Exception:
+            pass
         if value:
             self.ui.set_state("SPEAKING")
         elif not self.ui.muted:
@@ -1497,10 +1502,24 @@ class JarvisLive:
             self.ui.set_muted(False, "Voice command.", source="voice")
             return
 
+        if command.action == "listen_only_on":
+            self._listen_only = True
+            self._quiet_turn = True
+            self._silence_playback()
+            self.ui.write_log(
+                "SYS: Listen-only mode active. Speech is still processed by the configured "
+                "assistant provider so it can recognize the resume phrase; spoken replies "
+                "and tool actions are suppressed. Say ‘Adesuwa, what's up’ or ‘you can talk now’ to resume."
+            )
+            return
+
         if command.action == "resume_output":
             self._quiet_until = 0.0
             self._quiet_turn = False
-            self.ui.write_log("SYS: Audio replies resumed.")
+            was_listening_only = self._listen_only
+            self._listen_only = False
+            self.ui.write_log("SYS: Listen-only mode ended; normal replies resumed." if was_listening_only
+                              else "SYS: Audio replies resumed.")
             return
 
         if command.action == "quiet_output":
@@ -2164,7 +2183,7 @@ class JarvisLive:
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
-                        if (self._interrupted or self._quiet_turn
+                        if (self._interrupted or self._quiet_turn or self._listen_only
                                 or time.monotonic() < self._quiet_until):
                             pass  # output locally suppressed or interrupted
                         else:
@@ -2191,7 +2210,7 @@ class JarvisLive:
                             # out_buf had been flushed and emptied, the repeat
                             # sailed straight back in, which logged the answer
                             # twice AND made the avatar mouth it twice.
-                            if txt and not _is_repeat_chunk(txt, out_buf):
+                            if txt and not self._listen_only and not _is_repeat_chunk(txt, out_buf):
                                 out_buf.append(txt)
                                 # Give the face a short, conservative cue from
                                 # explicit assistant wording; it never changes
@@ -2222,6 +2241,13 @@ class JarvisLive:
                                 self._turn_done_event.set()
                             self._voice_control_handled = False
                             self._quiet_turn = False
+                            if self._listen_only:
+                                # No conversational memory/logging is created from
+                                # listen-only speech; only the explicit resume phrase
+                                # above can let a normal turn through.
+                                in_buf = []
+                                out_buf = []
+                                continue
 
                             # Discard the cut-off assistant transcript, but keep any
                             # microphone transcript collected during a voice barge-in.
@@ -2279,12 +2305,19 @@ class JarvisLive:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[ADESUWA] 📞 {fc.name}")
-                            fr = await self._execute_tool(fc)
+                            if self._listen_only:
+                                fr = types.FunctionResponse(
+                                    id=fc.id, name=fc.name,
+                                    response={"error": "Listen-only mode is active; no tools or actions will run."},
+                                )
+                            else:
+                                fr = await self._execute_tool(fc)
                             fn_responses.append(fr)
                         await self.session.send_tool_response(
                             function_responses=fn_responses
                         )
-                        await self._flush_pending_vision()
+                        if not self._listen_only:
+                            await self._flush_pending_vision()
         except Exception as e:
             print(f"[ADESUWA] ❌ Recv: {e}")
             traceback.print_exc()

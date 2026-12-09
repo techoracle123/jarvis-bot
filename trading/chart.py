@@ -16,7 +16,7 @@ def build_svg(result: dict, width: int = 1040, height: int = 560) -> str:
     candles = list(result.get("candles") or [])[-160:]
     if not candles:
         raise ValueError("Cannot draw a chart without candles.")
-    pad = {"left": 76, "right": 24, "top": 54, "bottom": 58}
+    pad = {"left": 76, "right": 24, "top": 96, "bottom": 58}
     plot_w = width - pad["left"] - pad["right"]
     plot_h = height - pad["top"] - pad["bottom"]
     raw_lows = [float(c["low"]) for c in candles]
@@ -42,7 +42,9 @@ def build_svg(result: dict, width: int = 1040, height: int = 560) -> str:
 
     step = plot_w / max(len(candles), 1)
     body_w = max(2.0, min(9.0, step * 0.62))
-    chunks = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="Candlestick chart">']
+    start_epoch = int(candles[0].get("epoch") or 0)
+    end_epoch = int(candles[-1].get("epoch") or start_epoch)
+    chunks = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Interactive candlestick chart" data-price-min="{lo:.12g}" data-price-max="{hi:.12g}" data-time-start="{start_epoch}" data-time-end="{end_epoch}" data-plot-left="{pad["left"]}" data-plot-right="{width-pad["right"]}" data-plot-top="{pad["top"]}" data-plot-bottom="{height-pad["bottom"]}">']
     chunks.append('<rect width="100%" height="100%" fill="#07101d"/>')
     for tick in range(6):
         value = lo + (hi - lo) * tick / 5
@@ -50,18 +52,23 @@ def build_svg(result: dict, width: int = 1040, height: int = 560) -> str:
         chunks.append(f'<line x1="{pad["left"]}" y1="{yy:.2f}" x2="{width-pad["right"]}" y2="{yy:.2f}" stroke="#243449" stroke-width="1"/>')
         chunks.append(f'<text x="{pad["left"]-10}" y="{yy+4:.2f}" text-anchor="end" fill="#a9b8c9" font-size="12">{value:.{int(result.get("digits",5))}f}</text>')
 
+    legend: list[tuple[str, str, float]] = []
+
     def horizontal(value: float | None, color: str, label: str, dash: str = "6 5") -> None:
-        if value is None or not lo <= value <= hi:
+        if value is None or not lo <= float(value) <= hi:
             return
+        value = float(value)
         yy = y(value)
-        chunks.append(f'<line x1="{pad["left"]}" y1="{yy:.2f}" x2="{width-pad["right"]}" y2="{yy:.2f}" stroke="{color}" stroke-width="1.6" stroke-dasharray="{dash}"/>')
-        chunks.append(f'<text x="{width-pad["right"]-4}" y="{yy-5:.2f}" text-anchor="end" fill="{color}" font-size="11">{html.escape(label)} {value:.{int(result.get("digits",5))}f}</text>')
+        chunks.append(f'<line x1="{pad["left"]}" y1="{yy:.2f}" x2="{width-pad["right"]}" y2="{yy:.2f}" stroke="{color}" stroke-width="1.5" stroke-dasharray="{dash}" opacity="0.9"/>')
+        legend.append((label, color, value))
 
     horizontal(result.get("nearest_support"), "#55b8ff", "support")
     horizontal(result.get("nearest_resistance"), "#b58cff", "resistance")
     if scenario:
         horizontal(scenario.target, "#57dfae", "scenario target")
         horizontal(scenario.invalidation, "#ff6b78", "invalidation")
+    if result.get("quote_fresh") and result.get("current_quote") is not None:
+        horizontal(float(result["current_quote"]), "#ffd166", "live quote", "3 4")
 
     for index, candle in enumerate(candles):
         x = pad["left"] + (index + 0.5) * step
@@ -70,7 +77,28 @@ def build_svg(result: dict, width: int = 1040, height: int = 560) -> str:
         chunks.append(f'<line x1="{x:.2f}" y1="{yh:.2f}" x2="{x:.2f}" y2="{yl:.2f}" stroke="{color}" stroke-width="1.2"/>')
         top = min(yo, yc)
         body_h = max(1.0, abs(yc - yo))
-        chunks.append(f'<rect x="{x-body_w/2:.2f}" y="{top:.2f}" width="{body_w:.2f}" height="{body_h:.2f}" fill="{color}"/>')
+        epoch = int(candle.get("epoch") or 0)
+        timestamp = datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if epoch else "time unavailable"
+        tip = html.escape(f"{timestamp} · O {candle['open']} H {candle['high']} L {candle['low']} C {candle['close']}")
+        chunks.append(f'<rect x="{x-body_w/2:.2f}" y="{top:.2f}" width="{body_w:.2f}" height="{body_h:.2f}" fill="{color}"><title>{tip}</title></rect>')
+
+    pattern_epoch = result.get("pattern_marker_epoch")
+    patterns = list(result.get("patterns") or [])
+    if pattern_epoch and patterns and not any(str(item).startswith(("No supported", "Insufficient")) for item in patterns):
+        marker_index = next((i for i, row in enumerate(candles)
+                             if int(row.get("epoch") or 0) == int(pattern_epoch)), None)
+        if marker_index is not None:
+            marked = candles[marker_index]
+            mx = pad["left"] + (marker_index + 0.5) * step
+            my = max(pad["top"] + 10, y(float(marked["high"])) - 8)
+            joined = " · ".join(str(item) for item in patterns[:4])
+            color = "#57dfae" if any("bullish" in str(item).casefold() for item in patterns) else (
+                "#ff7886" if any("bearish" in str(item).casefold() for item in patterns) else "#55b8ff")
+            chip_w = 86
+            chip_x = min(max(pad["left"] + 4, mx + 9), width - pad["right"] - chip_w)
+            chunks.append(f'<circle cx="{mx:.2f}" cy="{my:.2f}" r="4.5" fill="{color}" stroke="#07101d" stroke-width="2"><title>{html.escape(joined)}</title></circle>')
+            chunks.append(f'<rect x="{chip_x:.2f}" y="{my-21:.2f}" width="{chip_w}" height="16" rx="5" fill="#0b1727" stroke="{color}" stroke-width="1"/>')
+            chunks.append(f'<text x="{chip_x+chip_w/2:.2f}" y="{my-10:.2f}" text-anchor="middle" fill="{color}" font-size="9">PATTERN · {min(4, len(patterns))}</text>')
 
     close_values = [float(c["close"]) for c in candles]
     for period, color, label in ((20, "#59c7ff", "SMA 20"), (50, "#c39cff", "SMA 50")):
@@ -84,16 +112,17 @@ def build_svg(result: dict, width: int = 1040, height: int = 560) -> str:
         chunks.append(f'<polyline points="{" ".join(points)}" fill="none" stroke="{color}" stroke-width="1.8" opacity="0.9"/>')
         lx = pad["left"] + 120 + (period == 50) * 80
         chunks.append(f'<text x="{lx}" y="26" fill="{color}" font-size="11">{label}</text>')
-    if result.get("quote_fresh") and result.get("current_quote") is not None:
-        quote_value = float(result["current_quote"])
-        yy = y(quote_value)
-        chunks.append(f'<line x1="{pad["left"]}" y1="{yy:.2f}" x2="{width-pad["right"]}" y2="{yy:.2f}" stroke="#ffd166" stroke-width="1.4" stroke-dasharray="3 4"/>')
-        chunks.append(f'<text x="{width-pad["right"]-4}" y="{yy-5:.2f}" text-anchor="end" fill="#ffd166" font-size="11">live quote {quote_value:.{int(result.get("digits",5))}f}</text>')
 
     title = html.escape(str(result.get("instrument") or result.get("symbol") or "Market"))
     subtitle = html.escape(f"{result.get('timeframe','')} · {result.get('source','')} · latest candle {result.get('last_candle_utc','')}")
     chunks.append(f'<text x="{pad["left"]}" y="26" fill="#eef5ff" font-size="18" font-weight="700">{title}</text>')
     chunks.append(f'<text x="{pad["left"]}" y="44" fill="#93a7bb" font-size="11">{subtitle}</text>')
+    lx = pad["left"]
+    for label, color, value in legend:
+        text = f"{label} {value:.{int(result.get('digits', 5))}f}"
+        chunks.append(f'<line x1="{lx}" y1="68" x2="{lx+14}" y2="68" stroke="{color}" stroke-width="2"/>')
+        chunks.append(f'<text x="{lx+19}" y="72" fill="{color}" font-size="10">{html.escape(text)}</text>')
+        lx += max(112, 25 + len(text) * 5.8)
     for i in range(5):
         idx = round(i * (len(candles) - 1) / 4)
         ts = datetime.fromtimestamp(int(candles[idx]["epoch"]), tz=timezone.utc).strftime("%m-%d %H:%M")

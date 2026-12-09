@@ -152,7 +152,7 @@ class HudCanvas(QWidget):
 
     def set_emotion(self, emotion: str, duration: float = 4.0) -> None:
         """Set a short-lived facial expression; unknown values go neutral."""
-        allowed = {"neutral", "happy", "sad", "anxious", "concerned", "surprised", "curious"}
+        allowed = {"neutral", "happy", "amused", "skeptical", "sad", "anxious", "concerned", "surprised", "curious"}
         value = str(emotion or "neutral").strip().lower()
         self.emotion = value if value in allowed else "neutral"
         try:
