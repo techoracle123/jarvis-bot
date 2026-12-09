@@ -86,6 +86,7 @@ from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
+from core.audio_output          import abort_and_restart
 from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -600,6 +601,8 @@ class JarvisLive:
         self._loop                     = None
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
+        self._output_stream_lock  = threading.RLock()
+        self._output_stream      = None
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
         self._pending_vision       = None    # (img_bytes, mime_type, question, angle) to inject after tool response
         self._vision_cam_active    = False   # True if camera was opened for vision → auto-close after response
@@ -958,8 +961,17 @@ class JarvisLive:
             print(f"[ADESUWA] session summary not saved on exit: {e!r}")
 
     def _stop_engines(self) -> None:
-        """Routines stop firing; a running background task stops after the round
-        in flight and stays `running` on disk, which the next launch resumes."""
+        """Stop app-owned background services before the process exits."""
+        try:
+            from trading.quant_mode import shutdown_monitor
+            shutdown_monitor()
+        except Exception as e:
+            print(f"[QuantMonitor] shutdown: {e}")
+        try:
+            from trading.paper import shutdown_paper
+            shutdown_paper()
+        except Exception as e:
+            print(f"[PaperShadow] shutdown: {e}")
         try:
             if getattr(self, "_routines", None) is not None:
                 self._routines.shutdown()
@@ -1412,6 +1424,14 @@ class JarvisLive:
                     break
             if drained:
                 print(f"[ADESUWA] ✋ Interrupted — {drained} audio chunks discarded")
+        # The device may already have accepted audio from the last write. Abort
+        # PortAudio's output queue as well as draining asyncio's queue; then
+        # restart the same stream so the next answer remains audible.
+        with self._output_stream_lock:
+            output_stream = self._output_stream
+            aborted = abort_and_restart(output_stream) if output_stream is not None else False
+        if output_stream is not None and not aborted:
+            self.ui.write_log("SYS: Could not flush buffered speaker audio; use ESC to retry.")
         self.set_speaking(False)
         # The words we were about to mouth are never going to be spoken now.
         self._visemes.reset()
@@ -2150,10 +2170,12 @@ class JarvisLive:
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
-                            # Split into ~50 ms chunks so interrupt() stops audio within 50 ms
-                            # (24000 Hz × 2 bytes/sample × 0.05 s = 2400 bytes per slice)
+                            # Keep queued speech in ~20 ms blocks so interruption
+                            # never leaves a long Python-side batch to play out.
+                            # The output stream is also aborted by interrupt() to
+                            # discard audio already buffered by PortAudio.
                             _audio_data = response.data
-                            _SLICE = 2400
+                            _SLICE = 960  # 24 kHz × 2 bytes/sample × 0.02 s
                             for _i in range(0, len(_audio_data), _SLICE):
                                 self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
 
@@ -2299,6 +2321,9 @@ class JarvisLive:
             self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
             stream = _open_spk(None)
 
+        with self._output_stream_lock:
+            self._output_stream = stream
+
         # Ask the device how far behind the speakers actually are, rather than
         # assuming. This is what the echo tail is sized from, so a machine with a
         # large audio buffer gets a correspondingly longer guard — and one with a
@@ -2331,11 +2356,11 @@ class JarvisLive:
 
                 self.set_speaking(True)
 
-                # Batch a couple of adjacent slices to reduce thread-pool
-                # round-trips without making an interrupt wait behind a long write.
-                # Cap at ~100 ms at 24 kHz / 16-bit mono.
+                # Batch at most two adjacent 20 ms frames. This bounds the
+                # Python-side write and makes the stream abort the only remaining
+                # buffered audio when a voice interrupt is confirmed.
                 batch = bytearray(chunk)
-                while len(batch) < 4800:   # 4800 bytes ≈ 100 ms at 24 kHz / 16-bit mono
+                while len(batch) < 1920:   # 40 ms at 24 kHz / 16-bit mono
                     try:
                         batch.extend(self.audio_in_queue.get_nowait())
                     except asyncio.QueueEmpty:
@@ -2394,14 +2419,25 @@ class JarvisLive:
                 try:
                     await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
-                    break   # executor shutting down — exit cleanly
+                    if self._interrupted:
+                        continue   # abort discarded the buffered write; stream was restarted
+                    break         # executor shutting down — exit cleanly
+                except Exception:
+                    if self._interrupted:
+                        continue
+                    raise
         except Exception as e:
             print(f"[ADESUWA] ❌ Play: {e}")
             raise
         finally:
             self.set_speaking(False)
-            stream.stop()
-            stream.close()
+            with self._output_stream_lock:
+                if self._output_stream is stream:
+                    self._output_stream = None
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 

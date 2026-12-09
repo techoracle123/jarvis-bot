@@ -201,15 +201,15 @@ def get_hud_style() -> str:
     with; anyone who preferred the older look can switch back in ⚙ and the
     choice survives a restart.
     """
-    # Mark 58: the Deck is the look a new install starts with; a choice
-    # already made (the head, the reactor) is kept.
-    v = str(load_api_keys().get("hud_style", "deck")).strip().lower()
-    return v if v in HUD_STYLES else "deck"
+    # The animated face is the first-run default so the configured Adesuwa
+    # avatar is actually visible; an explicit prior choice is still respected.
+    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
+    return v if v in HUD_STYLES else "face"
 
 
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
-    _save_flag("hud_style", s if s in HUD_STYLES else "deck")
+    _save_flag("hud_style", s if s in HUD_STYLES else "face")
 
 
 def get_ui_scale() -> float:

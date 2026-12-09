@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider, QMessageBox,
 )
 
 from gui.theme import (
@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
+    _location_consent_sig = pyqtSignal(object)
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
@@ -428,6 +429,7 @@ class MainWindow(QMainWindow):
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
+        self._location_consent_sig.connect(self._show_location_consent)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
         self._wake_btns_sig.connect(self._refresh_wake_btns)
@@ -2046,6 +2048,7 @@ class MainWindow(QMainWindow):
                 layout.addWidget(details)
                 dialog._jarvis_chart = chart
                 dialog._jarvis_details = details
+                dialog.finished.connect(self._stop_market_live_updates)
                 self._market_chart_dialog = dialog
             dialog.setWindowTitle(f"Adesuwa Market — {str(title)[:100]}")
             dialog._jarvis_chart.load(QByteArray(str(svg).encode("utf-8")))
@@ -2057,6 +2060,15 @@ class MainWindow(QMainWindow):
             # The action also writes a browser chart as a fallback.
             print(f"[MarketChart] In-app chart could not be rendered: {type(exc).__name__}: {exc}")
             self._show_content(title, report)
+
+    @staticmethod
+    def _stop_market_live_updates(*_args):
+        """Release the public tick subscription when the chart is closed."""
+        try:
+            from actions.trading_assistant import stop_live_updates
+            stop_live_updates()
+        except Exception:
+            pass
 
     def _show_code_job(self, job: dict):
         """Slot — Qt main thread. Draws the coding agent's progress."""
@@ -3158,6 +3170,32 @@ class MainWindow(QMainWindow):
         ov = MemoryOverlay(parent=self.centralWidget())
         self._centre_overlay(ov)
         self._memory_overlay = ov
+
+    # ── One-shot location permission ─────────────────────────────────────────
+
+    def request_location_consent(self, timeout: float = 60.0) -> bool:
+        """Ask on the UI thread before sending the public IP to a city resolver."""
+        request = {"event": threading.Event(), "accepted": False}
+        self._location_consent_sig.emit(request)
+        if not request["event"].wait(max(1.0, min(float(timeout), 90.0))):
+            return False
+        return bool(request.get("accepted"))
+
+    def _show_location_consent(self, request: dict) -> None:
+        try:
+            answer = QMessageBox.question(
+                self,
+                "Allow one-time approximate location?",
+                "To answer weather for your current area, Adesuwa can send your public IP "
+                "address to ipapi.co to estimate a city, region, and country. This is an "
+                "approximate network location, not GPS. The city will not be saved as your "
+                "home location. Choose No to enter a city yourself.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            request["accepted"] = answer == QMessageBox.StandardButton.Yes
+        finally:
+            request["event"].set()
 
     # ── Irreversible-action confirmation ─────────────────────────────────────
 

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import sys
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from actions import trading_assistant
@@ -38,13 +42,12 @@ def fixture_candles(frame_seconds: int, slope: float = 0.0001):
 
 class MarketActionTests(unittest.TestCase):
     @patch("actions.trading_assistant.DerivPublicData",
-           side_effect=MarketDataError("Deriv market data needs an application ID."))
-    def test_missing_deriv_app_id_returns_actionable_setup_not_symbol_retry(self, _provider):
+           side_effect=MarketDataError("Could not reach public market data."))
+    def test_public_market_data_failure_is_not_misreported_as_missing_app_id(self, _provider):
         result = trading_assistant.market_assistant({"symbol": "EURUSD"})
         self.assertIn("status=failed", result)
-        self.assertIn("config/trading.json", result)
-        self.assertIn("not a trading-account token", result)
-        self.assertIn("Do not suggest changing instruments", result)
+        self.assertIn("Could not reach public market data", result)
+        self.assertNotIn("App ID", result)
 
     def test_local_small_model_budget_keeps_market_tool(self):
         declarations = [{"name": name, "description": "tool", "parameters": {"type": "OBJECT", "properties": {}}}
@@ -53,6 +56,10 @@ class MarketActionTests(unittest.TestCase):
         selected = budget(declarations, max_tools=14, max_chars=10_000)
         selected_names = {item["name"] for item in selected}
         self.assertIn("market_assistant", selected_names)
+        self.assertIn("trading_mode", selected_names)
+        self.assertIn("strategy_backtest", selected_names)
+        self.assertIn("paper_trading", selected_names)
+        self.assertIn("quant_tutor", selected_names)
         self.assertIn("weather_report", selected_names)
         self.assertIn("web_search", selected_names)
 
@@ -134,6 +141,69 @@ class MarketActionTests(unittest.TestCase):
         result = trading_assistant.market_assistant({"symbol": "Volatility 100", "open_chart": False, "multi_timeframe": False})
         self.assertIn("synthetic index", result)
         macro_context.assert_not_called()
+
+    def test_live_updates_require_a_secure_public_endpoint_and_stop_cleanly(self):
+        class Provider:
+            ws_url = "wss://api.derivws.com/trading/v1/options/ws/public"
+
+        class Watcher:
+            def __init__(self, provider, market, supplemental, player):
+                self.stopped = False
+            def start(self):
+                pass
+            def stop(self):
+                self.stopped = True
+
+        player = FakePlayer()
+        with patch.object(trading_assistant, "_LiveQuoteWatcher", Watcher):
+            self.assertFalse(trading_assistant._start_live_updates(
+                type("Unconfigured", (), {"ws_url": "http://insecure.example/ws"})(), {}, "", player))
+            self.assertTrue(trading_assistant._start_live_updates(
+                Provider(), {"symbol": "frxEURUSD"}, "snapshot", player))
+            active = trading_assistant._LIVE_WATCHER
+            self.assertIsInstance(active, Watcher)
+            trading_assistant.stop_live_updates()
+            self.assertTrue(active.stopped)
+            self.assertIsNone(trading_assistant._LIVE_WATCHER)
+
+    def test_live_tick_updates_quote_marker_without_replacing_snapshot_candles(self):
+        now = int(time.time())
+        rows = fixture_candles(3600)
+        market = {
+            "symbol": "frxEURUSD", "display_name": "EUR/USD", "timeframe": "1h",
+            "granularity": 3600, "candles": rows, "received_epoch": time.time(),
+            "quote": {"quote": rows[-1]["close"], "epoch": now, "pip_size": 5},
+            "source": "fixture",
+        }
+        player = FakePlayer()
+
+        class Socket:
+            def __init__(self):
+                self.sent = []
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_args):
+                return False
+            async def send(self, payload):
+                self.sent.append(json.loads(payload))
+            async def recv(self):
+                watcher._stop.set()
+                return json.dumps({"tick": {"quote": 1.23456, "epoch": now, "pip_size": 5}})
+
+        socket = Socket()
+        fake_ws = SimpleNamespace(connect=lambda *_args, **_kwargs: socket)
+        watcher = trading_assistant._LiveQuoteWatcher(
+            SimpleNamespace(ws_url="wss://api.derivws.com/trading/v1/options/ws/public"),
+            market, "supplemental", player)
+        captured = []
+        with patch.dict(sys.modules, {"websockets": fake_ws}), \
+             patch.object(trading_assistant, "build_svg", side_effect=lambda result: captured.append(result) or "<svg/>"):
+            asyncio.run(watcher._listen_once())
+
+        self.assertEqual(socket.sent[0]["ticks"], "frxEURUSD")
+        self.assertEqual(captured[0]["current_quote"], 1.23456)
+        self.assertEqual(captured[0]["candles"], market["candles"])
+        self.assertIn("Live tick stream is active", player.chart[2])
 
     def test_higher_timeframe_summary_uses_shared_read_only_symbol(self):
         class Provider:

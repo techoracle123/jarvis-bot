@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from trading.analysis import analyze, format_report
 from trading.chart import build_svg, write_chart
-from trading.market_data import DerivPublicData, MarketDataError, timeframe_seconds
+from trading.market_data import DEFAULT_WS_URL, DerivPublicData, MarketDataError, timeframe_seconds
 
 
 def candles(n: int = 100, slope: float = 0.0001) -> list[dict]:
@@ -80,22 +80,29 @@ class AnalysisTests(unittest.TestCase):
 
 
 class PublicDataTests(unittest.TestCase):
+    def test_public_endpoint_defaults_without_app_id(self):
+        with patch.dict("os.environ", {}, clear=True):
+            client = DerivPublicData()
+        self.assertEqual(client.ws_url, DEFAULT_WS_URL)
+        self.assertEqual(client.ws_url, "wss://api.derivws.com/trading/v1/options/ws/public")
+
     @patch("trading.market_data._run_request")
     def test_candle_client_only_requests_public_market_data(self, request):
         rows = candles(70)
         request.side_effect = [
             {"msg_type": "active_symbols", "req_id": 1,
-             "active_symbols": [{"symbol": "frxEURUSD", "display_name": "EUR/USD"}]},
+             "active_symbols": [{"underlying_symbol": "frxEURUSD", "underlying_symbol_name": "EUR/USD"}]},
             {"msg_type": "candles", "req_id": 2,
              "candles": [{k: row[k] for k in ("epoch", "open", "high", "low", "close")} for row in rows]},
             {"msg_type": "tick", "req_id": 3,
              "tick": {"symbol": "frxEURUSD", "quote": 1.091, "epoch": rows[-1]["epoch"], "pip_size": 5}},
         ]
-        result = DerivPublicData(app_id="12345").candles("EURUSD", "1h")
+        result = DerivPublicData().candles("EURUSD", "1h")
         self.assertEqual(result["symbol"], "frxEURUSD")
         self.assertEqual(result["quote"]["quote"], 1.091)
         payloads = [call.args[0] for call in request.call_args_list]
-        self.assertEqual(payloads[0].keys(), {"active_symbols", "product_type", "req_id"})
+        self.assertEqual(payloads[0].keys(), {"active_symbols", "req_id"})
+        self.assertTrue(all(call.args[1] == DEFAULT_WS_URL for call in request.call_args_list))
         self.assertEqual({frozenset(payload.keys()) for payload in payloads[1:]}, {
             frozenset({"ticks_history", "adjust_start_time", "count", "end", "start", "style", "granularity", "req_id"}),
             frozenset({"ticks", "req_id"}),

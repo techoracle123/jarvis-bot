@@ -152,7 +152,7 @@ def place_of(city: str) -> dict:
     with _weather_lock:
         cache = _weather_cache()
         hit = (cache.get("places") or {}).get(key)
-        if hit:
+        if hit and hit.get("country_code"):
             return hit
         wait = _GEO_GAP - (time.monotonic() - _geo_last[0])
         if wait > 0:
@@ -166,9 +166,13 @@ def place_of(city: str) -> dict:
             raise RuntimeError(f"no place called '{city}' was found")
         r = rows[0]
         name = str(r.get("display_name") or r.get("name") or city).split(",")
+        address = r.get("address") or {}
         place = {"name": ", ".join(p.strip() for p in (name[0], name[-1]) if p.strip())
                  if len(name) > 1 else name[0].strip(),
-                 "lat": round(float(r["lat"]), 4), "lon": round(float(r["lon"]), 4)}
+                 "lat": round(float(r["lat"]), 4), "lon": round(float(r["lon"]), 4),
+                 "country_code": str(address.get("country_code") or "").upper(),
+                 "country": str(address.get("country") or ""),
+                 "state": str(address.get("state") or address.get("state_district") or "")}
         places = cache.setdefault("places", {})
         places[key] = place
         for old in list(places)[:-50]:          # the few places this body is asked about
@@ -416,4 +420,6 @@ def forecast_days(city: str, days: int = 7) -> dict:
     offset = int(datetime.now(zone).utcoffset().total_seconds())
     return {"place": place["name"], "lat": lat, "lon": lon, "utc_offset_s": offset,
             "zone": getattr(zone, "key", "") or "",
+            "country_code": place.get("country_code", ""),
+            "country": place.get("country", ""), "state": place.get("state", ""),
             "source": WEATHER_CREDIT, "now": now, "hourly": hourly, "daily": daily}

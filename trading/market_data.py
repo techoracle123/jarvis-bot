@@ -13,9 +13,10 @@ import re
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlsplit
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "trading.json"
+DEFAULT_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 _SUPPORTED_GRANULARITIES = {
     "1m": 60, "5m": 300, "15m": 900, "30m": 1800,
     "1h": 3600, "4h": 14400, "1d": 86400,
@@ -46,17 +47,14 @@ def _settings(config_path: Path | None = None) -> dict:
         return {}
 
 
-def get_app_id(config_path: Path | None = None) -> str:
-    """Read the public Deriv application ID (not an account token)."""
-    value = os.environ.get("DERIV_APP_ID", "").strip()
-    if not value:
-        value = str(_settings(config_path).get("deriv_app_id", "")).strip()
-    if not value or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
-        raise MarketDataError(
-            "Deriv market data needs an application ID. Add your Deriv App ID to "
-            "config/trading.json or set DERIV_APP_ID. Do not enter an account token; "
-            "this connector is public-data-only."
-        )
+def get_ws_url(config_path: Path | None = None) -> str:
+    """Public Deriv WebSocket URL; the production public endpoint needs no App ID."""
+    settings = _settings(config_path)
+    value = os.environ.get("DERIV_WS", "").strip() or str(settings.get("deriv_ws_url", "")).strip()
+    value = value or DEFAULT_WS_URL
+    parsed = urlsplit(value)
+    if parsed.scheme != "wss" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        raise MarketDataError("Deriv WebSocket URL must be a secure wss:// URL without embedded credentials or a fragment.")
     return value
 
 
@@ -68,15 +66,15 @@ def timeframe_seconds(timeframe: str) -> int:
     return _SUPPORTED_GRANULARITIES[key]
 
 
-def _run_request(payload: dict, app_id: str, timeout: float = 15.0) -> dict:
-    """Make one bounded public WebSocket request; reject API errors explicitly."""
+def _run_request(payload: dict, ws_url: str = DEFAULT_WS_URL, timeout: float = 15.0) -> dict:
+    """Make one bounded request over Deriv's unauthenticated public WebSocket."""
     try:
         import websockets
     except ImportError as exc:
         raise MarketDataError("The WebSocket dependency is missing. Run setup.py first.") from exc
 
     async def request() -> dict:
-        uri = "wss://ws.derivws.com/websockets/v3?" + urlencode({"app_id": app_id})
+        uri = ws_url
         try:
             async with websockets.connect(
                 uri, open_timeout=timeout, close_timeout=2,
@@ -94,12 +92,12 @@ def _run_request(payload: dict, app_id: str, timeout: float = 15.0) -> dict:
                         code = str(err.get("code") or "")
                         raise MarketDataError(f"{message}" + (f" ({code})" if code else ""))
                     expected = {
-                        "active_symbols": "active_symbols",
-                        "ticks_history": "candles",
-                        "ticks": "tick",
-                    }.get(next(iter(payload), ""))
+                        "active_symbols": {"active_symbols"},
+                        "ticks_history": {"candles", "history"},
+                        "ticks": {"tick"},
+                    }.get(next(iter(payload), ""), set())
                     if (response.get("req_id") == payload.get("req_id")
-                            or response.get("msg_type") == expected):
+                            or response.get("msg_type") in expected):
                         return response
         except MarketDataError:
             raise
@@ -126,8 +124,11 @@ class DerivPublicData:
     """Small read-only client for public quotes and historical candles."""
 
     def __init__(self, app_id: str | None = None, config_path: Path | None = None):
-        self.app_id = app_id or get_app_id(config_path)
+        # app_id is retained as a deprecated constructor argument for old callers;
+        # the public endpoint is unauthenticated and does not use it.
+        self.app_id = app_id
         self.config_path = config_path
+        self.ws_url = get_ws_url(config_path)
 
     def active_symbols(self) -> list[dict]:
         global _SYMBOL_CACHE, _SYMBOL_CACHE_AT
@@ -135,13 +136,23 @@ class DerivPublicData:
             if _SYMBOL_CACHE and time.monotonic() - _SYMBOL_CACHE_AT < _SYMBOL_CACHE_TTL:
                 return [dict(row) for row in _SYMBOL_CACHE]
         response = _run_request(
-            {"active_symbols": "brief", "product_type": "basic", "req_id": 1},
-            self.app_id,
+            {"active_symbols": "brief", "req_id": 1}, self.ws_url,
         )
         rows = response.get("active_symbols") or response.get("symbols") or []
         if not isinstance(rows, list):
             raise MarketDataError("Deriv returned an unexpected active-symbols response.")
-        clean = [row for row in rows if isinstance(row, dict)]
+        clean = []
+        for original in rows:
+            if not isinstance(original, dict):
+                continue
+            row = dict(original)
+            # The New API renamed symbol/display fields. Normalize both versions
+            # so resolver logic and chart results retain one internal shape.
+            row.setdefault("symbol", row.get("underlying_symbol"))
+            row.setdefault("display_name", row.get("underlying_symbol_name") or row.get("name"))
+            row.setdefault("symbol_type", row.get("underlying_symbol_type"))
+            if row.get("symbol"):
+                clean.append(row)
         with _SYMBOL_CACHE_LOCK:
             _SYMBOL_CACHE, _SYMBOL_CACHE_AT = [dict(row) for row in clean], time.monotonic()
         return clean
@@ -185,7 +196,7 @@ class DerivPublicData:
 
     def quote(self, symbol: str) -> dict:
         """Fetch one public tick; no subscription is left open."""
-        response = _run_request({"ticks": symbol, "req_id": 3}, self.app_id)
+        response = _run_request({"ticks": symbol, "req_id": 3}, self.ws_url)
         tick = response.get("tick")
         if not isinstance(tick, dict) or tick.get("quote") is None:
             raise MarketDataError(f"Deriv returned no current quote for {symbol}.")
@@ -223,7 +234,7 @@ class DerivPublicData:
             "style": "candles",
             "granularity": granularity,
             "req_id": 2,
-        }, self.app_id)
+        }, self.ws_url)
         raw = response.get("candles")
         if not isinstance(raw, list) or not raw:
             raise MarketDataError(f"Deriv returned no candles for {display} ({timeframe}).")

@@ -179,6 +179,10 @@ class JarvisUI:
         """Thread-safe: take the gate down."""
         self._win._confirm_hide_sig.emit()
 
+    def request_location_consent(self) -> bool:
+        """Ask the user before a one-shot approximate-IP weather lookup."""
+        return bool(self._win.request_location_consent())
+
     @property
     def get_plugins(self):
         return self._win.get_plugins

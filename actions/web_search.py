@@ -1,8 +1,16 @@
 #web_search.py
+import html
 import json
+import re
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 # ── Gemini grounding quota circuit breaker ────────────────────────────────────
@@ -277,6 +285,175 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
+# ── Source-specific feeds ─────────────────────────────────────────────────────
+
+_NEWS_FEEDS = (
+    ("Premium Times Nigeria", "https://www.premiumtimesng.com/feed"),
+    ("Channels Television", "https://www.channelstv.com/feed/"),
+    ("BBC News Africa", "https://feeds.bbci.co.uk/news/world/africa/rss.xml"),
+    ("BBC News World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+)
+
+
+def _feed_text(node, name: str) -> str:
+    for child in list(node):
+        if child.tag.rsplit("}", 1)[-1].casefold() == name.casefold():
+            return " ".join("".join(child.itertext()).split())
+    return ""
+
+
+def _read_news_feed(source: str, url: str) -> list[dict]:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Adesuwa-news/1.0", "Accept": "application/rss+xml, application/atom+xml, application/xml"})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        if int(getattr(response, "status", 200)) != 200:
+            raise RuntimeError(f"HTTP {response.status}")
+        body = response.read(512 * 1024 + 1)
+    if len(body) > 512 * 1024:
+        raise RuntimeError("feed too large")
+    root = ET.fromstring(body)
+    rows = []
+    for node in root.iter():
+        if node.tag.rsplit("}", 1)[-1].casefold() not in {"item", "entry"}:
+            continue
+        title = _feed_text(node, "title")
+        link = _feed_text(node, "link")
+        if not link:
+            for child in list(node):
+                if child.tag.rsplit("}", 1)[-1].casefold() == "link":
+                    link = child.attrib.get("href", "")
+                    if link:
+                        break
+        if not title or not link or urllib.parse.urlsplit(link).scheme not in {"http", "https"}:
+            continue
+        summary = (_feed_text(node, "description") or _feed_text(node, "summary")
+                   or _feed_text(node, "content"))
+        summary = html.unescape(re.sub(r"<[^>]+>", " ", summary))
+        published = (_feed_text(node, "pubDate") or _feed_text(node, "published")
+                     or _feed_text(node, "updated"))
+        rows.append({"title": html.unescape(title), "snippet": summary[:600],
+                     "url": link, "source": source, "published": published})
+    return rows[:40]
+
+
+def _news_date_key(row: dict):
+    value = row.get("published", "")
+    try:
+        parsed = parsedate_to_datetime(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
+
+def _rss_news(query: str = "", max_results: int = 8) -> str:
+    """Aggregate direct publisher RSS feeds; do not invent missing headlines."""
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=len(_NEWS_FEEDS), thread_name_prefix="news-rss") as pool:
+        futures = {pool.submit(_read_news_feed, source, url): source for source, url in _NEWS_FEEDS}
+        for future in as_completed(futures):
+            try:
+                rows.extend(future.result())
+            except Exception as exc:
+                print(f"[WebSearch] {futures[future]} RSS unavailable ({type(exc).__name__})")
+    terms = [t for t in re.findall(r"[a-z0-9]{3,}", str(query).casefold())
+             if t not in {"news", "latest", "today", "headlines", "world", "nigeria", "africa"}]
+    if terms:
+        rows = [r for r in rows if any(term in (r["title"] + " " + r["snippet"]).casefold()
+                                       for term in terms)]
+    seen = set()
+    unique = []
+    for row in rows:
+        key = re.sub(r"\W+", " ", row["title"].casefold()).strip()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(row)
+    unique.sort(key=_news_date_key, reverse=True)
+    if not unique:
+        return ""
+    lines = [f"Direct publisher RSS headlines{f' matching {query}' if query else ''} (not a complete news feed):"]
+    for row in unique[:max(1, min(int(max_results), 12))]:
+        lines.append(f"\n- {row['title']} — {row['source']}")
+        if row.get("published"):
+            lines.append(f"  Date: {row['published']}")
+        if row.get("snippet"):
+            lines.append(f"  Summary: {row['snippet']}")
+        lines.append(f"  Source link: {row['url']}")
+    return "\n".join(lines)
+
+
+def _jobs(query: str) -> str:
+    """Query Himalayas' public remote-jobs API for a user's home country."""
+    country = "NG"
+    try:
+        from core.region import home_country
+        country = home_country() or country
+    except Exception:
+        pass
+    params = {"country": country, "worldwide": "true", "sort": "recent", "limit": "20"}
+    if query.strip():
+        params["q"] = query.strip()[:160]
+    url = "https://himalayas.app/jobs/api/search?" + urllib.parse.urlencode(params)
+    request = urllib.request.Request(url, headers={
+        "User-Agent": "Adesuwa-job-search/1.0", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            if int(getattr(response, "status", 200)) != 200:
+                raise RuntimeError(f"HTTP {response.status}")
+            body = response.read(1_000_000 + 1)
+        if len(body) > 1_000_000:
+            raise RuntimeError("job feed response too large")
+        payload = json.loads(body.decode("utf-8"))
+    except Exception as exc:
+        return f"Dedicated remote-job source unavailable ({type(exc).__name__}). No listings were verified."
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if not isinstance(jobs, list):
+        return "Dedicated remote-job source returned an unexpected response. No listings were verified."
+    rows = []
+    now = datetime.now(timezone.utc)
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        expiry = job.get("expiryDate") or job.get("expiresAt")
+        try:
+            parsed_expiry = datetime.fromisoformat(str(expiry).replace("Z", "+00:00")) if expiry else None
+            if parsed_expiry and parsed_expiry.tzinfo is None:
+                parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
+            if parsed_expiry and parsed_expiry <= now:
+                continue
+        except ValueError:
+            pass
+        title = str(job.get("title") or job.get("jobTitle") or "").strip()
+        company = str(job.get("companyName") or job.get("company") or "").strip()
+        link = str(job.get("guid") or job.get("url") or job.get("applicationLink") or "").strip()
+        if not title or not link or urllib.parse.urlsplit(link).scheme not in {"http", "https"}:
+            continue
+        rows.append((title, company, link, job))
+    if not rows:
+        return (f"No matching open remote listings were returned for {country}. "
+                "This provider covers remote roles, not local on-site vacancies; results are not exhaustive.")
+    lines = [f"Remote job listings returned by Himalayas — country filter {country}; worldwide-eligible roles may be included. Listings are not independently verified and this is not a complete job board."]
+    for title, company, link, job in rows[:12]:
+        lines.append(f"\n- {title}" + (f" — {company}" if company else ""))
+        if job.get("location") or job.get("locationRestrictions"):
+            lines.append(f"  Eligibility/location: {job.get('location') or ', '.join(job.get('locationRestrictions') or [])}")
+        if job.get("pubDate") or job.get("publishedAt"):
+            lines.append(f"  Posted: {job.get('pubDate') or job.get('publishedAt')}")
+        if job.get("description") or job.get("excerpt"):
+            desc = re.sub(r"<[^>]+>", " ", str(job.get("excerpt") or job.get("description")))
+            lines.append(f"  Summary: {html.unescape(' '.join(desc.split()))[:500]}")
+        lines.append(f"  Listing/application link: {link}")
+    return "\n".join(lines)
+
+
+
 def _search(query: str) -> str:
     """Default search — Gemini grounded, DDG fallback."""
     try:
@@ -289,7 +466,7 @@ def _search(query: str) -> str:
 
 def _news(query: str) -> str:
     """
-    DDG first, Gemini as backup.
+    Direct Nigeria/Africa/world publisher RSS feeds first, then DDG and Gemini.
 
     The old version raced both backends in parallel and kept the first answer.
     That burned one google_search grounding call on *every* news request —
@@ -302,6 +479,10 @@ def _news(query: str) -> str:
     exactly what the briefing wants, so it goes first and Gemini is only touched
     when DDG comes back empty.
     """
+    feed_text = _rss_news(query, max_results=8)
+    if feed_text:
+        return feed_text
+
     gemini_query = f"latest news today: {query}" if query else "top world news today"
     ddg_query    = query if query else "world news today"
 
@@ -410,6 +591,8 @@ def web_search(
             found = _compare(items, aspect)
         elif mode == "news":
             found = _news(query)
+        elif mode in {"jobs", "job"}:
+            found = _jobs(query)
         elif mode == "research":
             found = _research(query)
         elif mode == "price":
@@ -439,7 +622,7 @@ def web_search(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "web_search",
-    "description": "Search the web for current facts instead of guessing. Use news mode for the latest world, country, or Nigeria headlines; include the requested region in the query. Use search mode for current job openings (state role, location, and remote preference; prioritize active listings and employer career pages), events, prices, and schedules. Modes: search (default), news, research, price, compare. Return dates and source links; say when results are sparse or could not be verified.",
+    "description": "Search the web for current facts instead of guessing. Use news mode for the latest world, country, or Nigeria headlines; include the requested region in the query. Use jobs mode for remote-job listings from a dedicated job API (Himalayas); it is not a complete local jobs source. Use search mode for local or on-site openings, events, prices, and schedules. Modes: search (default), news, jobs, research, price, compare. News mode checks Nigeria, Africa, and world publisher RSS feeds before broader fallback sources. Return dates and source links; say when results are sparse or could not be verified.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
@@ -449,7 +632,7 @@ TOOL = {
             },
             "mode": {
                 "type": "STRING",
-                "description": "search | news | research | price | compare"
+                "description": "search | news | jobs | research | price | compare"
             },
             "items": {
                 "type": "ARRAY",

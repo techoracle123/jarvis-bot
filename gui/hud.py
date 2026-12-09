@@ -64,11 +64,19 @@ class HudCanvas(QWidget):
         # The holographic head that fills the HUD. If it could not be imported
         # we fall back to the old glowing core so the panel is never empty.
         self._avatar = None
+        self._avatar_error = ""
+        self._avatar_rendered = False
         if HoloAvatar is not None:
             try:
                 self._avatar = HoloAvatar()
-            except Exception:
-                self._avatar = None
+            except Exception as exc:
+                self._avatar_error = f"could not load ({type(exc).__name__})"
+        else:
+            self._avatar_error = "renderer import unavailable"
+        if self._avatar is not None:
+            print("[Avatar] Adesuwa mesh loaded; first visible paint is pending.")
+        else:
+            print(f"[Avatar] Adesuwa mesh unavailable: {self._avatar_error}")
 
         # The reactor core in three dimensions (gui/reactor.py). The flat ring
         # stack it replaced is kept whole as _paint_core_classic, and it is
@@ -135,6 +143,12 @@ class HudCanvas(QWidget):
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._tmr.start(16)
+
+    @property
+    def avatar_status(self) -> str:
+        if self._avatar is None:
+            return self._avatar_error or "renderer unavailable"
+        return "rendered" if self._avatar_rendered else "loaded; waiting for first paint"
 
     def set_emotion(self, emotion: str, duration: float = 4.0) -> None:
         """Set a short-lived facial expression; unknown values go neutral."""
@@ -1010,7 +1024,15 @@ class HudCanvas(QWidget):
                     acc = qcol(C.GREEN)
                 else:
                     acc = qcol(C.PRI)
-            self._avatar.paint(p, cx, head_cy, r_head, main, acc, qcol(C.BG))
+            try:
+                self._avatar.paint(p, cx, head_cy, r_head, main, acc, qcol(C.BG))
+                self._avatar_rendered = True
+            except Exception as exc:
+                self._avatar_error = f"paint failed ({type(exc).__name__})"
+                self._avatar = None
+                print(f"[Avatar] Adesuwa paint failed: {self._avatar_error}; using visible fallback.")
+                self._paint_core_classic(p, cx, band_t + band_h / 2.0,
+                                         min(W * 0.46, band_h / 2.0), W, band_h)
         elif self._reactor is not None:
             ext = Reactor3D.TOP + Reactor3D.BOTTOM
             r = min(W * 0.25, band_h / ext)
@@ -1035,6 +1057,11 @@ class HudCanvas(QWidget):
         tw = p.fontMetrics().horizontalAdvance(txt)
         p.setPen(QPen(col))
         p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
+        if self.hud_style == "face" and self._avatar is None:
+            p.setFont(px_font(9, QFont.Weight.Medium))
+            p.setPen(QPen(qcol(C.RED)))
+            p.drawText(QRectF(8, sy + 22, W - 16, 18), Qt.AlignmentFlag.AlignCenter,
+                       f"AVATAR FALLBACK — {self._avatar_error or 'renderer unavailable'}")
         amp = self._amp_disp
         if hud:
             # brackets round the word, and an oscilloscope line under it

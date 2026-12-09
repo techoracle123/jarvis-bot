@@ -7,12 +7,12 @@ Adesuwa is the assistant's display name, built on **FatihMakes/Mark-LVIII**. The
 - Voice-driven general desktop assistance through the existing Mark LVIII action, provider, routine, plugin, and memory architecture.
 - The Mark LVIII animated face/HUD and appearance controls.
 - `market_assistant`: open/analyze supported Forex symbols or Deriv synthetic indices using the public Deriv market-data feed.
-- Public candles and one-shot quotes, deterministic SMA 20/50, RSI 14, ATR 14, swing levels, conditional target/invalidation scenarios, and no numeric probability claims. A still-forming candle is excluded from calculations.
+- Public candle snapshots, deterministic SMA 20/50, RSI 14, ATR 14, swing levels, conditional target/invalidation scenarios, and no numeric probability claims. A still-forming candle is excluded from calculations. When the in-app chart is open, a read-only Deriv tick subscription updates its quote marker; candle history and technical levels remain the fetched snapshot. Set `live_updates=false` for a one-time view. The feed stops when the chart closes; a browser fallback remains a static snapshot.
 - Optional higher-timeframe cross-checks from the same Deriv feed (off by default to keep the first response fast). A failed timeframe is identified as unavailable; it is never filled in by inference.
 - A standalone SVG chart with scenario levels, displayed in an Adesuwa-owned market window, with a local-browser fallback.
 - For Forex, opt-in macro context (off by default for faster chart responses) from official public sources: BLS iCalendar/RSS, BEA release schedule/current-release pages, Eurostat iCalendar, Federal Reserve calendar/RSS, ECB calendar/RSS, Bank of England, RBA, Bank of Canada, RBNZ, Bank of Japan, and SNB RSS; SNB also provides a dynamically discovered iCalendar. Requests are bounded, cached, and source links and coverage warnings are returned. Recent BEA pages are sampled only from its official release index.
 - For synthetic symbols, macro/news collection is skipped and the report explicitly warns against applying currency-event narratives.
-- Current-location weather uses the city saved in Adesuwa's memory; if none is saved, she asks rather than silently querying GPS or sending an IP address to a geolocation service. News and job openings use live web search and return source links; they are search results, not a guaranteed complete feed or job board.
+- Weather uses the remembered city; if none is saved, Adesuwa asks rather than silently querying GPS or sending an IP address to a geolocation service. No device location permission flow is implemented. The forecast provider is not an official emergency-alert feed, and an absent alert status must not be read as “no hazard.” News and job openings use live web search and return source links; they are search results, not a guaranteed complete feed or job board.
 
 ## Boundaries and data limitations
 
@@ -27,20 +27,13 @@ Adesuwa is the assistant's display name, built on **FatihMakes/Mark-LVIII**. The
 - Hands-free barge-in: the microphone locally separates likely user speech from Adesuwa's speaker echo and stops playback after several consecutive speech blocks. Room acoustics still affect detection; the ESC interrupt remains available.
 - Voice controls include “Hey Adesuwa, stop listening for five minutes” (temporary privacy mute), “pause listening,” “go to sleep for ten minutes,” “resume listening” (when the mic is not currently muted), “be quiet for two minutes” (suppress audio replies without muting the mic), “resume speaking” (end timed quiet early), and “stop speaking.” A timed mic mute automatically resumes; use the on-screen mute button to unmute early. Manually toggling the mic cancels any pending voice-mute timer.
 - The controls panel can pin the Adesuwa window above other windows.
-- Offline conversation is supported by the existing local-provider pipeline: select a local LLM endpoint (for example, Ollama with a model downloaded), **Whisper on this computer** for recognition, and a local system voice or downloaded Piper voice for speech. Install/download provider dependencies and models while online first; Gemini Live is online-only. Once the local stack is ready, ordinary conversation and local desktop actions can run without cloud AI, but web search, live prices/candles, charts, and other network-backed actions still need internet. Current market data also needs a Deriv App ID; the market connector currently covers Deriv Forex and synthetic symbols, not every stock or broker.
+- Offline conversation is supported by the existing local-provider pipeline: select a local LLM endpoint (for example, Ollama with a model downloaded), **Whisper on this computer** for recognition, and a local system voice or downloaded Piper voice for speech. Install/download provider dependencies and models while online first; Gemini Live is online-only. Once the local stack is ready, ordinary conversation and local desktop actions can run without cloud AI, but web search, live prices/candles, charts, and other network-backed actions still need internet. Public market data uses Deriv's unauthenticated WebSocket endpoint and needs no App ID; the market connector currently covers Deriv Forex and synthetic symbols, not every stock or broker.
 - The optional bundled wake-word model is pretrained for “Hey Jarvis”; changing the assistant's name does not retrain that model. The wake control tooltip discloses this limitation. A custom “Hey Adesuwa” model remains future work.
 
 ## Setup on Windows
 
 1. Use the Python installation that successfully ran setup on your laptop (Python 3.13 worked in the reported setup). In PowerShell, verify it with `py -0p`, then run `py -3.13 setup.py` from this directory. Setup installs the declared requirements and Playwright browsers.
-2. For charts, register a Deriv **App ID** for public market data. In PowerShell, run:
-
-   ```powershell
-   Copy-Item config\trading.example.json config\trading.json
-   notepad config\trading.json
-   ```
-
-   Set `deriv_app_id` in that file, or instead set `$env:DERIV_APP_ID = "YOUR_APP_ID"` before launching. Restart Adesuwa after changing it. This is an application ID, not a trading-account token.
+2. Market data defaults to `wss://api.derivws.com/trading/v1/options/ws/public`; this public read-only endpoint requires no App ID or account token. If Deriv provides you a different secure public endpoint, set `$env:DERIV_WS = "wss://..."` before launching.
 3. Launch with `py -3.13 main.py` and complete Adesuwa's AI/provider setup. Market narration uses the already-configured assistant provider.
 4. Try: “Open EURUSD on the one-hour chart and analyze it.” Supported chart frames: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, and `1d`.
 

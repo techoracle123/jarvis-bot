@@ -1,15 +1,156 @@
 """Read-only voice-driven market assistant using Deriv public market data."""
 from __future__ import annotations
 
+import asyncio
+import json
+import math
+import threading
+import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import time
 
 from trading.analysis import analyze, format_report
 from trading.chart import build_svg, write_chart
 from trading.market_data import DerivPublicData, MarketDataError
 from trading.macro import format_context, get_context
 from core import outcome
+
+
+_LIVE_WATCHER_LOCK = threading.Lock()
+_LIVE_WATCHER = None
+
+
+class _LiveQuoteWatcher:
+    """Keep the in-app quote line current while its chart window is open.
+
+    Candle history and indicator levels remain the verified snapshot from the
+    chart request; this stream updates only the current quote, never invents new
+    OHLC bars or recalculates a scenario from ticks alone.
+    """
+
+    def __init__(self, provider, market: dict, supplemental: str, player):
+        self._provider = provider
+        self._market = dict(market)
+        self._base_result = analyze(self._market)
+        self._supplemental = supplemental.strip()
+        self._player = player
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._thread_main, daemon=True,
+                                        name="DerivLiveQuote")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _thread_main(self) -> None:
+        delay = 1.0
+        while not self._stop.is_set():
+            try:
+                asyncio.run(self._listen_once())
+                delay = 1.0
+            except Exception as exc:
+                if self._stop.is_set():
+                    break
+                try:
+                    self._player.write_log(
+                        f"SYS: Live quote updates paused ({type(exc).__name__}); "
+                        "the last chart snapshot remains visible.")
+                except Exception:
+                    pass
+                self._stop.wait(delay)
+                delay = min(30.0, delay * 2.0)
+
+    async def _listen_once(self) -> None:
+        import websockets
+        uri = self._provider.ws_url
+        async with websockets.connect(uri, open_timeout=12, close_timeout=2,
+                                      ping_interval=20, ping_timeout=20,
+                                      max_size=2_000_000) as socket:
+            await socket.send(json.dumps({
+                "ticks": self._market["symbol"], "subscribe": 1, "req_id": 4,
+            }))
+            last_draw = 0.0
+            while not self._stop.is_set():
+                try:
+                    raw = await asyncio.wait_for(socket.recv(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+                response = json.loads(raw)
+                if not isinstance(response, dict):
+                    continue
+                if response.get("error"):
+                    err = response["error"]
+                    raise RuntimeError(str(err.get("message") or "Deriv tick stream failed"))
+                tick = response.get("tick")
+                if not isinstance(tick, dict) or tick.get("quote") is None:
+                    continue
+                now = time.time()
+                if now - last_draw < 0.5:
+                    continue
+                try:
+                    quote = float(tick["quote"])
+                    epoch = int(tick.get("epoch") or 0)
+                    if not math.isfinite(quote) or quote <= 0 or epoch <= 0:
+                        continue
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                try:
+                    pip_size = int(tick.get("pip_size") or self._base_result["digits"])
+                except (TypeError, ValueError, OverflowError):
+                    pip_size = int(self._base_result["digits"])
+                live_result = dict(self._base_result)
+                live_result.update({
+                    "current_quote": quote,
+                    "quote_epoch": epoch,
+                    "quote_age_seconds": max(0.0, now - epoch),
+                    "quote_fresh": now - epoch <= 120,
+                    "received_epoch": now,
+                    "digits": pip_size,
+                })
+                svg = build_svg(live_result)
+                report = format_report(live_result)
+                if self._supplemental:
+                    report += "\n\n" + self._supplemental
+                report += (
+                    "\n\nLive tick stream is active. The quote marker updates as ticks "
+                    "arrive; candle history and technical levels remain the original "
+                    "snapshot until a new analysis is requested."
+                )
+                self._player.show_market_chart(
+                    live_result["instrument"], svg, report)
+                last_draw = now
+
+
+def stop_live_updates() -> None:
+    """Stop the active Deriv quote stream, if one is running."""
+    global _LIVE_WATCHER
+    with _LIVE_WATCHER_LOCK:
+        watcher, _LIVE_WATCHER = _LIVE_WATCHER, None
+    if watcher is not None:
+        watcher.stop()
+
+
+def _start_live_updates(provider, market: dict, supplemental: str, player) -> bool:
+    """Start public quote ticks only when an app ID and in-app chart exist."""
+    global _LIVE_WATCHER
+    ws_url = str(getattr(provider, "ws_url", ""))
+    if (not player or not callable(getattr(player, "show_market_chart", None))
+            or not ws_url.startswith("wss://")):
+        return False
+    stop_live_updates()
+    watcher = _LiveQuoteWatcher(provider, market, supplemental, player)
+    with _LIVE_WATCHER_LOCK:
+        _LIVE_WATCHER = watcher
+    try:
+        watcher.start()
+    except RuntimeError:
+        with _LIVE_WATCHER_LOCK:
+            if _LIVE_WATCHER is watcher:
+                _LIVE_WATCHER = None
+        return False
+    return True
 
 
 def _higher_timeframe_summary(provider: DerivPublicData, market: dict) -> str:
@@ -121,6 +262,16 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
             report_parts.append("Official macro context was not requested; no news-based conclusion is included.")
 
         display_report = "\n\n".join(report_parts)
+        live_requested = params.get("live_updates", True) is not False
+        live_started = False
+        if want_chart and in_app and live_requested:
+            live_started = _start_live_updates(provider, data, display_report, player)
+            if live_started:
+                display_report += (
+                    "\n\nConnecting to Deriv's public live-tick feed. "
+                    "Only the quote marker updates; candles and technical levels "
+                    "remain the fetched snapshot. Close the chart to stop updates."
+                )
         if player:
             try:
                 # Update the already-open chart with the completed analysis.
@@ -139,15 +290,7 @@ def market_assistant(parameters: dict, player=None, **_context) -> str:
             returned_parts.append(where)
         return "\n\n".join(returned_parts)
     except MarketDataError as exc:
-        reason = str(exc)
-        if "application id" in reason.casefold():
-            reason = (
-                "Deriv public market data is not configured because its App ID is missing. "
-                "Register a public-data App ID, add it to config/trading.json as deriv_app_id "
-                "or set DERIV_APP_ID, then restart Adesuwa. This is not a trading-account "
-                "token. Do not suggest changing instruments; the feed needs configuration."
-            )
-        return outcome.failed("market_assistant", reason, symbol=symbol, timeframe=timeframe)
+        return outcome.failed("market_assistant", str(exc), symbol=symbol, timeframe=timeframe)
     except Exception as exc:
         return f"I could not complete the market analysis for {symbol} ({type(exc).__name__}). No trade was placed."
 
@@ -159,7 +302,7 @@ TOOL = {
     "description": (
         "For any request to open, show, pull up, inspect, or analyze a supported Forex pair or Deriv synthetic index chart, call this tool. "
         "A chart-only request still means open the chart; do not wait for the user to also ask for analysis. "
-        "Fetches public Deriv candles, opens a local read-only chart, and returns a deterministic technical summary. Optional higher-timeframe confirmation can be requested with multi_timeframe=true "
+        "Fetches public Deriv candles, opens a local read-only chart, and returns a deterministic technical summary. The in-app chart subscribes to Deriv's public tick WebSocket by default: only the live quote marker updates, while candle history and technical levels remain the fetched snapshot; set live_updates=false for a one-time view. The subscription ends when the chart closes. Optional higher-timeframe confirmation can be requested with multi_timeframe=true "
         "with conditional target/invalidation levels when the averages align. The output is a scenario, not a "
         "prediction, recommendation or trade instruction. This connector has NO trading/account authorization. "
         "When include_macro is requested for Forex, it also collects scheduled releases and recent headlines from official sources (no API key; source links are returned, consensus is never invented). This is off by default for faster chart responses. "
@@ -174,6 +317,7 @@ TOOL = {
             "open_chart": {"type": "BOOLEAN", "description": "Open the requested chart in the Adesuwa market window or browser. Default true."},
             "include_macro": {"type": "BOOLEAN", "description": "For Forex, also collect official macro calendar/RSS context; optional and off by default to keep chart requests fast."},
             "multi_timeframe": {"type": "BOOLEAN", "description": "Optionally compare the next higher chart timeframes using the same public feed. Default false for a faster first response."},
+            "live_updates": {"type": "BOOLEAN", "description": "Keep the in-app chart's quote marker updated from Deriv's public tick stream while the chart remains open. Candle history is not streamed or changed. Default true; set false for a one-time snapshot."},
         },
         "required": ["symbol"],
     },
