@@ -167,6 +167,20 @@ class JarvisUI:
         self._win._listen_mode_sig.emit(bool(enabled))
 
     @property
+    def on_teaching_toggle(self):
+        return self._win.on_teaching_toggle
+
+    @on_teaching_toggle.setter
+    def on_teaching_toggle(self, cb):
+        self._win.on_teaching_toggle = cb
+
+    def set_teaching_mode(self, enabled: bool) -> None:
+        self._win._teaching_mode_sig.emit(bool(enabled))
+
+    def set_live_caption(self, speaker: str, text: str) -> None:
+        self._win._caption_sig.emit(str(speaker)[:16], str(text)[:1000])
+
+    @property
     def on_voice_change(self):
         return self._win.on_voice_change
 

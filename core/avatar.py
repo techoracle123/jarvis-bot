@@ -538,7 +538,8 @@ class HoloAvatar:
         return self._lut_cache
 
     def paint(self, p: QPainter, cx: float, cy: float, r: float,
-              primary: QColor, accent: QColor, bg: QColor | None = None) -> None:
+              primary: QColor, accent: QColor, bg: QColor | None = None,
+              wire_strength: float = 1.0) -> None:
         """Draw the avatar with its head centre at (cx, cy).
 
         `r` is the head's half-height in pixels — the caller owns the layout, so
@@ -569,7 +570,7 @@ class HoloAvatar:
         if self.shaded:
             self._paint_surface(p, xs, ys, norms, verts, primary, bg, amp)
         self._paint_hair(p, cx, cy, r, primary, accent, bg)
-        self._paint_wire(p, xs, ys, norms, verts, primary, bg, amp)
+        self._paint_wire(p, xs, ys, norms, verts, primary, bg, amp, wire_strength)
         self._paint_features(p, xs, ys, norms, r, primary, accent, bg, amp)
 
     def _paint_hair(self, p: QPainter, cx: float, cy: float, r: float,
@@ -697,7 +698,8 @@ class HoloAvatar:
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     def _paint_wire(self, p: QPainter, xs, ys, norms, verts,
-                    primary: QColor, bg: QColor, amp: float) -> None:
+                    primary: QColor, bg: QColor, amp: float,
+                    strength: float = 1.0) -> None:
         nz = norms[:, 2]
         fres = np.abs(1.0 - np.abs(nz)) ** 1.5
         if self.shaded:
@@ -710,7 +712,7 @@ class HoloAvatar:
         else:
             va = np.where(nz < 0.0, 0.13 + 0.26 * fres, 0.28 + 0.72 * fres)
             va += 0.42 * np.exp(-((verts[:, 1] - self._scan) / 0.13) ** 2)
-        va *= self._fade * (0.80 + 0.45 * amp)
+        va *= self._fade * (0.80 + 0.45 * amp) * max(0.0, min(1.0, float(strength)))
 
         ea = 0.5 * (va[self._e0] + va[self._e1])
         keep = np.flatnonzero(ea > _MIN_ALPHA)

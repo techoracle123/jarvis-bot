@@ -53,6 +53,12 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if re.match(r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet|what's up|what is up)\b", value):
         return VoiceCommand("resume_output")
 
+    if re.match(r"^(?:turn off teaching mode|stop teaching mode|teaching mode off|exit teaching mode|normal assistant mode)\b", value):
+        return VoiceCommand("teaching_mode_off")
+
+    if re.match(r"^(?:turn on teaching mode|start teaching mode|teaching mode on|teaching mode|be my teaching assistant|switch to teacher mode)\b", value):
+        return VoiceCommand("teaching_mode_on")
+
     if re.match(
         r"^(?:stay in listening mode|listen only|listen quietly|quietly listen|"
         r"listen without (?:talking|speaking|saying anything)|listen (?:but|and) (?:don't|do not) (?:talk|speak|say anything)|"

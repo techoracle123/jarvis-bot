@@ -104,6 +104,8 @@ class MainWindow(QMainWindow):
     _mute_sig       = pyqtSignal(bool, str, str)
     _emotion_sig    = pyqtSignal(str, float)
     _listen_mode_sig = pyqtSignal(bool)
+    _teaching_mode_sig = pyqtSignal(bool)
+    _caption_sig    = pyqtSignal(str, str)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
@@ -177,8 +179,11 @@ class MainWindow(QMainWindow):
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
         self._floating_face = None
+        self._floating_hidden_for_video = False
         self._listen_only_active = False
+        self._teaching_mode_active = False
         self.on_listen_only_toggle = None
+        self.on_teaching_toggle = None
 
         # Mark 58: the window's ground is painted (gui/look.HudRoot) and
         # every panel on it is transparent, so the whole window is one scene.
@@ -448,6 +453,8 @@ class MainWindow(QMainWindow):
         self._mute_sig.connect(self._set_muted)
         self._emotion_sig.connect(self._apply_emotion)
         self._listen_mode_sig.connect(self._set_listen_only_visual)
+        self._teaching_mode_sig.connect(self._set_teaching_mode_visual)
+        self._caption_sig.connect(self._show_live_caption)
         self._content_sig.connect(self._show_content)
         self._market_chart_sig.connect(self._show_market_chart)
         self._codejob_sig.connect(self._show_code_job)
@@ -488,6 +495,20 @@ class MainWindow(QMainWindow):
         # (core/inputlock) - Face Lock until it has seen the owner.
         from gui.lock_screen import LockScreen
         self._lock_screen = LockScreen(self.centralWidget())
+
+        self._caption_label = QLabel(self.centralWidget())
+        self._caption_label.setWordWrap(True)
+        self._caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._caption_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._caption_label.setStyleSheet(
+            f"color: {C.WHITE}; background: rgba(0, 8, 14, 205); "
+            f"border: 1px solid {C.BORDER}; border-left: 3px solid {C.PRI}; "
+            "padding: 7px 12px; border-radius: 4px;"
+        )
+        self._caption_label.hide()
+        self._caption_timer = QTimer(self)
+        self._caption_timer.setSingleShot(True)
+        self._caption_timer.timeout.connect(self._caption_label.hide)
 
         self._overlay: SetupOverlay | None = None
         self._ready = self._check_config()
@@ -593,6 +614,10 @@ class MainWindow(QMainWindow):
             self._log.append_log("SYS: Video playback is not available in this Qt "
                            "install.")
             return
+        self._floating_hidden_for_video = bool(
+            self._floating_face is not None and self._floating_face.isVisible())
+        if self._floating_hidden_for_video:
+            self._floating_face.hide()
         # A video and the live camera cannot share the centre of the HUD.
         self._cam_stop.set()
 
@@ -714,6 +739,10 @@ class MainWindow(QMainWindow):
         self._video_mute_btn.setVisible(True)
         self._hud_cam_stack.setCurrentIndex(0)
         self._sync_mic_for_video()      # gives the microphone back
+        if self._floating_hidden_for_video and self._floating_face is not None:
+            self._floating_hidden_for_video = False
+            self._floating_face.show()
+            self._floating_face.raise_()
 
     def _set_video_muted(self, muted: bool) -> None:
         """Silence whichever output is carrying the sound for this video."""
@@ -1215,11 +1244,21 @@ class MainWindow(QMainWindow):
             from gui.floating_face import FloatingFaceWindow
             self._floating_face = FloatingFaceWindow(avatar, parent=None)
             self._floating_face.visibility_changed.connect(self._refresh_float_face_button)
+            self._floating_face.mute_clicked.connect(self._toggle_mute)
+            self._floating_face.quiet_clicked.connect(self._request_listen_only_toggle)
+            self._floating_face.interrupt_clicked.connect(self._do_interrupt)
+            self._floating_face.open_clicked.connect(self._open_full_assistant)
+        self._floating_face.set_state(self.hud.state, muted=self._muted)
         self._floating_face.show_near_corner()
+
+    def _open_full_assistant(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def _refresh_float_face_button(self, visible: bool):
         if hasattr(self, "_float_face_btn"):
-            self._float_face_btn.setText("HIDE FACE" if visible else "FLOAT FACE")
+            self._float_face_btn.setText("FACE ON" if visible else "FACE")
             self._float_face_btn.setStyleSheet(btn_css("on" if visible else "choice", "center"))
 
     def _request_listen_only_toggle(self, _checked: bool = False):
@@ -1239,6 +1278,20 @@ class MainWindow(QMainWindow):
                 "Silent listening is active; click to resume replies." if enabled
                 else "Toggle silent listening; click again to resume spoken replies."
             )
+
+    def _request_teaching_toggle(self, _checked: bool = False):
+        callback = self.on_teaching_toggle
+        if callable(callback):
+            callback()
+        else:
+            self._log.append_log("SYS: Teaching-mode control is not connected to the assistant session.")
+
+    def _set_teaching_mode_visual(self, enabled: bool):
+        self._teaching_mode_active = bool(enabled)
+        if hasattr(self, "_teaching_mode_btn"):
+            self._teaching_mode_btn.setChecked(self._teaching_mode_active)
+            self._teaching_mode_btn.setText("TEACH: ON" if enabled else "TEACH MODE")
+            self._teaching_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
 
     def _toggle_always_on_top(self):
         self._always_on_top = not self._always_on_top
@@ -1265,6 +1318,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_side_columns()
+        self._position_caption()
         cw = self.centralWidget()
         for ov in self._popups():
             if ov.isVisible():
@@ -1363,9 +1417,9 @@ class MainWindow(QMainWindow):
         name_col.addWidget(self._sub_lbl)
         lay.addLayout(name_col)
 
-        self._float_face_btn = QPushButton("FLOAT FACE")
+        self._float_face_btn = QPushButton("FACE")
         self._float_face_btn.setToolTip("Show Adesuwa's face as a draggable desktop companion")
-        self._float_face_btn.setFixedSize(96, 30)
+        self._float_face_btn.setFixedSize(76, 30)
         self._float_face_btn.setFont(hud_font(8, QFont.Weight.Bold))
         self._float_face_btn.setStyleSheet(btn_css("choice", "center"))
         self._float_face_btn.clicked.connect(self._toggle_floating_face)
@@ -1374,11 +1428,20 @@ class MainWindow(QMainWindow):
         self._listen_mode_btn = QPushButton("QUIET LISTEN")
         self._listen_mode_btn.setToolTip("Toggle silent listening; click again to resume spoken replies")
         self._listen_mode_btn.setCheckable(True)
-        self._listen_mode_btn.setFixedSize(104, 30)
+        self._listen_mode_btn.setFixedSize(86, 30)
         self._listen_mode_btn.setFont(hud_font(8, QFont.Weight.Bold))
         self._listen_mode_btn.setStyleSheet(btn_css("off", "center"))
         self._listen_mode_btn.clicked.connect(self._request_listen_only_toggle)
         lay.addWidget(self._listen_mode_btn)
+
+        self._teaching_mode_btn = QPushButton("TEACH")
+        self._teaching_mode_btn.setToolTip("Teach mode: clear classroom explanations and examples")
+        self._teaching_mode_btn.setCheckable(True)
+        self._teaching_mode_btn.setFixedSize(76, 30)
+        self._teaching_mode_btn.setFont(hud_font(8, QFont.Weight.Bold))
+        self._teaching_mode_btn.setStyleSheet(btn_css("off", "center"))
+        self._teaching_mode_btn.clicked.connect(self._request_teaching_toggle)
+        lay.addWidget(self._teaching_mode_btn)
 
         lay.addStretch()
 
@@ -3407,6 +3470,29 @@ class MainWindow(QMainWindow):
         self._clipboard_panel.show_clipboard(text)
         self._position_clipboard_panel()
 
+    def _show_live_caption(self, speaker: str, text: str):
+        text = str(text or "").strip()
+        if not text:
+            return
+        who = "YOU" if str(speaker).lower() in {"user", "you"} else self._assistant_name.upper()
+        self._caption_label.setText(f"{who}: {text[:360]}")
+        self._caption_label.adjustSize()
+        self._position_caption()
+        self._caption_label.show()
+        self._caption_label.raise_()
+        self._caption_timer.start(6500)
+
+    def _position_caption(self):
+        if not hasattr(self, "_caption_label"):
+            return
+        parent = self.centralWidget()
+        width = min(720, max(240, parent.width() - 36))
+        self._caption_label.setFixedWidth(width)
+        self._caption_label.adjustSize()
+        height = max(40, min(100, self._caption_label.sizeHint().height()))
+        self._caption_label.setGeometry((parent.width() - width) // 2,
+                                        max(10, parent.height() - height - 48), width, height)
+
     def _position_clipboard_panel(self):
         cw = self.centralWidget()
         pw = ClipboardPanel._W
@@ -3445,6 +3531,8 @@ class MainWindow(QMainWindow):
             return
         self._muted = muted
         self.hud.muted = muted
+        if self._floating_face is not None:
+            self._floating_face.set_state(self.hud.state, muted=muted)
         self._style_mute_btn()
         if muted:
             self._apply_state("MUTED")
@@ -3479,6 +3567,8 @@ class MainWindow(QMainWindow):
     def _apply_state(self, state: str):
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
+        if self._floating_face is not None:
+            self._floating_face.set_state(state, muted=self._muted)
         if hasattr(self, "_state_chip"):
             self._state_chip.set_state(state)
 

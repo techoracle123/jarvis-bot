@@ -617,6 +617,11 @@ class JarvisLive:
         self._quiet_until          = 0.0
         self._quiet_turn           = False
         self._listen_only          = False
+        try:
+            with open(API_CONFIG_PATH, encoding="utf-8") as _cfg_file:
+                self._teaching_mode = bool(json.load(_cfg_file).get("teaching_mode", False))
+        except Exception:
+            self._teaching_mode = False
         self._barge_gate           = BargeInGate()
         self._barge_fired          = False
         self._barge_lock           = threading.Lock()
@@ -661,6 +666,8 @@ class JarvisLive:
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_listen_only_toggle = self._on_listen_only_toggle
+        self.ui.on_teaching_toggle = self._on_teaching_toggle
+        self.ui.set_teaching_mode(self._teaching_mode)
         self.ui.on_mute_change    = self._on_mute_change
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
@@ -1487,6 +1494,27 @@ class JarvisLive:
         action = "resume_output" if self._listen_only else "listen_only_on"
         self._handle_voice_command(VoiceCommand(action))
 
+    def _on_teaching_toggle(self) -> None:
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            self.ui.write_log("SYS: Teaching mode is unavailable until the assistant session starts.")
+            self.ui.set_teaching_mode(self._teaching_mode)
+            return
+        loop.call_soon_threadsafe(self._toggle_teaching_mode)
+
+    def _toggle_teaching_mode(self) -> None:
+        action = "teaching_mode_off" if self._teaching_mode else "teaching_mode_on"
+        self._handle_voice_command(VoiceCommand(action))
+
+    def _queue_session_control(self, text: str) -> None:
+        queue = self.out_queue
+        if queue is None:
+            return
+        try:
+            queue.put_nowait({"control_text": str(text)[:1200]})
+        except asyncio.QueueFull:
+            self.ui.write_log("SYS: Could not update the active teaching instructions; try again.")
+
     def _handle_voice_command(self, command) -> None:
         """Apply a recognized, explicit local voice control."""
         if command.action == "mute_mic":
@@ -1543,6 +1571,37 @@ class JarvisLive:
             self.ui.set_listen_only_mode(False)
             self.ui.write_log("SYS: Listen-only mode ended; normal replies resumed." if was_listening_only
                               else "SYS: Audio replies resumed.")
+            return
+
+        if command.action in {"teaching_mode_on", "teaching_mode_off"}:
+            self._teaching_mode = command.action == "teaching_mode_on"
+            try:
+                from memory.config_manager import update_config
+                update_config(teaching_mode=self._teaching_mode)
+            except Exception as exc:
+                print(f"[Teaching] Could not save mode preference: {exc}")
+            self.ui.set_teaching_mode(self._teaching_mode)
+            if self._teaching_mode:
+                instruction = (
+                    "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now ON. "
+                    "Act as a classroom teaching assistant: answer concept questions in plain language, "
+                    "define the term first, then give a short example or analogy. Keep spoken answers "
+                    "concise and age-neutral; ask a quick check-for-understanding only when useful. "
+                    "Do not acknowledge this control message."
+                )
+                self.ui.write_log("SYS: Teaching mode is on. Ask Adesuwa a class question naturally.")
+            else:
+                instruction = (
+                    "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now OFF. "
+                    "Return to the normal personal-assistant style. Do not acknowledge this control message."
+                )
+                self.ui.write_log("SYS: Teaching mode is off.")
+            # Live mode accepts an incomplete text part as context for the next
+            # spoken turn. The local pipeline completes it immediately, so quiet
+            # just that internal control response while preserving the next answer.
+            if self._engine is not None:
+                self._quiet_turn = True
+            self._queue_session_control(instruction)
             return
 
         if command.action == "quiet_output":
@@ -1674,6 +1733,14 @@ class JarvisLive:
         parts = [time_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
+        if self._teaching_mode:
+            parts.append(
+                "[TEACHING MODE ACTIVE] Act as the user's classroom teaching assistant. "
+                "For concept questions, give a clear plain-language meaning first, then a "
+                "short example or analogy; keep spoken answers classroom-friendly and concise, "
+                "check understanding when useful, and guide learning rather than inventing facts. "
+                "Do not assume the student's age or grade."
+            )
         parts.append(sys_prompt)
 
         cfg = dict(
@@ -1989,6 +2056,12 @@ class JarvisLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
+            if msg.get("control_text"):
+                await self.session.send_client_content(
+                    turns={"role": "user", "parts": [{"text": msg["control_text"]}]},
+                    turn_complete=self._engine is not None,
+                )
+                continue
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
             # mic / phone PCM through the new `audio` field instead. Queue items
@@ -2235,6 +2308,7 @@ class JarvisLive:
                             # twice AND made the avatar mouth it twice.
                             if txt and not self._listen_only and not _is_repeat_chunk(txt, out_buf):
                                 out_buf.append(txt)
+                                self.ui.set_live_caption("ADESUWA", txt)
                                 # Give the face a short, conservative cue from
                                 # explicit assistant wording; it never changes
                                 # what the model says or how tools are routed.
@@ -2252,6 +2326,7 @@ class JarvisLive:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
                                 in_buf.append(txt)
+                                self.ui.set_live_caption("YOU", txt)
                                 self._last_user_speech = time.monotonic()
                                 if not self._voice_control_handled:
                                     command = parse_voice_command(" ".join(in_buf))

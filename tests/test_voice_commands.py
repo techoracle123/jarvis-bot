@@ -27,6 +27,15 @@ class VoiceCommandTests(unittest.TestCase):
         command = parse_voice_command("stop speaking")
         self.assertEqual((command.action, command.duration_seconds), ("quiet_output", 0))
 
+    def test_teaching_mode_controls(self):
+        self.assertEqual(parse_voice_command("Hey Adesuwa, teaching mode on").action,
+                         "teaching_mode_on")
+        self.assertEqual(parse_voice_command("be my teaching assistant").action,
+                         "teaching_mode_on")
+        self.assertEqual(parse_voice_command("teaching mode off").action,
+                         "teaching_mode_off")
+        self.assertIsNone(parse_voice_command("what is the meaning of photosynthesis"))
+
     def test_persistent_listen_only_and_resume_phrases(self):
         self.assertEqual(parse_voice_command("Adesuwa, listen quietly").action, "listen_only_on")
         self.assertEqual(parse_voice_command("stay in listening mode").action, "listen_only_on")
