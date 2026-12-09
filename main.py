@@ -65,7 +65,7 @@ from memory.memory_manager import (
 from core import inputlock, outcome
 from core.identity import normalize_assistant_name
 from core.emotion import infer_emotion
-from core.voice_commands import BargeInGate, parse_voice_command
+from core.voice_commands import BargeInGate, VoiceCommand, parse_voice_command
 from core.action_loader import strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.system_monitor    import SystemMonitor, get_system_status
@@ -660,6 +660,7 @@ class JarvisLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_listen_only_toggle = self._on_listen_only_toggle
         self.ui.on_mute_change    = self._on_mute_change
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
@@ -1454,7 +1455,7 @@ class JarvisLive:
         self.ui.write_log("SYS: Interrupted — listening...")
 
     def _silence_playback(self) -> None:
-        """Drop queued speech and reset the avatar's playback timeline."""
+        """Immediately silence queued and device-buffered speech without muting the mic."""
         q = self.audio_in_queue
         if q is not None:
             while True:
@@ -1462,9 +1463,29 @@ class JarvisLive:
                     q.get_nowait()
                 except Exception:
                     break
+        # Draining the asyncio queue alone leaves audio already accepted by
+        # PortAudio playing for another device buffer. Abort that buffer too;
+        # unlike interrupt(), this does not cancel the current provider turn.
+        with self._output_stream_lock:
+            stream = self._output_stream
+            if stream is not None:
+                abort_and_restart(stream)
         self.set_speaking(False)
         self._visemes.reset()
         self._play_cursor = 0.0
+
+    def _on_listen_only_toggle(self) -> None:
+        """Route the UI mode switch onto the asyncio/session thread."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            self.ui.write_log("SYS: Listening mode is unavailable until the assistant session starts.")
+            self.ui.set_listen_only_mode(self._listen_only)
+            return
+        loop.call_soon_threadsafe(self._toggle_listen_only)
+
+    def _toggle_listen_only(self) -> None:
+        action = "resume_output" if self._listen_only else "listen_only_on"
+        self._handle_voice_command(VoiceCommand(action))
 
     def _handle_voice_command(self, command) -> None:
         """Apply a recognized, explicit local voice control."""
@@ -1506,6 +1527,7 @@ class JarvisLive:
             self._listen_only = True
             self._quiet_turn = True
             self._silence_playback()
+            self.ui.set_listen_only_mode(True)
             self.ui.write_log(
                 "SYS: Listen-only mode active. Speech is still processed by the configured "
                 "assistant provider so it can recognize the resume phrase; spoken replies "
@@ -1518,6 +1540,7 @@ class JarvisLive:
             self._quiet_turn = False
             was_listening_only = self._listen_only
             self._listen_only = False
+            self.ui.set_listen_only_mode(False)
             self.ui.write_log("SYS: Listen-only mode ended; normal replies resumed." if was_listening_only
                               else "SYS: Audio replies resumed.")
             return
@@ -2244,7 +2267,13 @@ class JarvisLive:
                             if self._listen_only:
                                 # No conversational memory/logging is created from
                                 # listen-only speech; only the explicit resume phrase
-                                # above can let a normal turn through.
+                                # above can let a normal turn through. A voice command
+                                # may have entered this mode during a barge-in, so
+                                # release the one-turn interrupt latch here as well.
+                                if self._interrupted:
+                                    self._interrupted = False
+                                    self._barge_in_pending = False
+                                    self._visemes.reset()
                                 in_buf = []
                                 out_buf = []
                                 continue

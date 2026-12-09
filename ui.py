@@ -155,6 +155,18 @@ class JarvisUI:
         self._win.on_interrupt = cb
 
     @property
+    def on_listen_only_toggle(self):
+        return self._win.on_listen_only_toggle
+
+    @on_listen_only_toggle.setter
+    def on_listen_only_toggle(self, cb):
+        self._win.on_listen_only_toggle = cb
+
+    def set_listen_only_mode(self, enabled: bool) -> None:
+        """Thread-safe visual state for the quiet-listening switch."""
+        self._win._listen_mode_sig.emit(bool(enabled))
+
+    @property
     def on_voice_change(self):
         return self._win.on_voice_change
 

@@ -86,7 +86,7 @@ _HEAD_MULT = 1.15     # ...with this much headroom above it
 # while a person talking holds above it, so such rooms hold the evidence longer.
 _UNRELIABLE_FLOOR = 0.22
 _BLOCKS_NORMAL = 3    # ~190 ms of sustained evidence
-_BLOCKS_NOISY = 7     # ~450 ms when the room is this hard
+_BLOCKS_NOISY = 4     # ~256 ms; keep voice interruption responsive in hard rooms
 
 _FLOOR_WINDOW = 60    # blocks kept to characterise the room's echo
 _FLOOR_Q = 35         # percentile taken as "typical echo here"
@@ -263,6 +263,16 @@ class EchoGuard:
             # thing it is watching for.
             warming = len(self._residuals) < _WARMUP
             thr = self.threshold
+            # Content subtraction is primary. Once room gain has been learned,
+            # also accept a clearly louder, partly-independent voice. Similar
+            # voice timbres can leave a modest residual and otherwise never
+            # clear the fixed spectral threshold on some laptop setups.
+            expected_echo = best_level * max(self._gain, 0.05)
+            level_breakout = (
+                self._seen >= 8
+                and level >= max(_MIN_LEVEL * 1.5, expected_echo * 1.6)
+                and best_res >= max(0.08, self._floor * 0.8)
+            )
             if warming:
                 # Do not make the user wait for a full second of calibration
                 # before they can interrupt. A clearly independent voice has a
@@ -272,7 +282,7 @@ class EchoGuard:
                 early_voice_bar = max(_MIN_USER, thr * 1.5)
                 if best_res >= early_voice_bar:
                     return True
-            speech = (not warming) and best_res >= thr
+            speech = (not warming) and (best_res >= thr or level_breakout)
 
             if speech:
                 self._run += 1

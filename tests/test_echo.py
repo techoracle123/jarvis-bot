@@ -26,6 +26,29 @@ class EchoGuardTests(unittest.TestCase):
         # Do not teach the warm-up echo model that the user's voice is echo.
         self.assertEqual(guard._residuals, [])
 
+    def test_noisy_room_interrupt_confirmation_is_capped_for_responsiveness(self):
+        guard = EchoGuard()
+        guard._floor = 0.30
+        self.assertFalse(guard.reliable)
+        self.assertEqual(guard.required_blocks, 4)
+
+    def test_learned_echo_gain_allows_louder_similar_voice_to_interrupt(self):
+        guard = EchoGuard()
+        now = time.monotonic()
+        guard._seen = 8
+        guard._gain = 0.2
+        guard._residuals = [0.10] * 16
+        guard._floor = 0.10
+        guard._head = 0.10
+        reference = np.array([1.0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        voice_over_echo = np.array([1.0, 0.15, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+        guard._hist.append((now, reference, 0.2))
+
+        with patch("core.echo.band_energies", return_value=voice_over_echo):
+            heard_voice = guard.is_user_speech(np.zeros(1024), 16000, 0.2, now + 0.001)
+
+        self.assertTrue(heard_voice)
+
     def test_matching_speaker_echo_is_not_an_early_interrupt(self):
         guard = EchoGuard()
         now = time.monotonic()

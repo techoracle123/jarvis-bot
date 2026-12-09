@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
     _state_sig      = pyqtSignal(str)
     _mute_sig       = pyqtSignal(bool, str, str)
     _emotion_sig    = pyqtSignal(str, float)
+    _listen_mode_sig = pyqtSignal(bool)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
@@ -175,6 +176,9 @@ class MainWindow(QMainWindow):
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
+        self._floating_face = None
+        self._listen_only_active = False
+        self.on_listen_only_toggle = None
 
         # Mark 58: the window's ground is painted (gui/look.HudRoot) and
         # every panel on it is transparent, so the whole window is one scene.
@@ -443,6 +447,7 @@ class MainWindow(QMainWindow):
         self._state_sig.connect(self._apply_state)
         self._mute_sig.connect(self._set_muted)
         self._emotion_sig.connect(self._apply_emotion)
+        self._listen_mode_sig.connect(self._set_listen_only_visual)
         self._content_sig.connect(self._show_content)
         self._market_chart_sig.connect(self._show_market_chart)
         self._codejob_sig.connect(self._show_code_job)
@@ -1197,6 +1202,44 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
+    def _toggle_floating_face(self):
+        if self._floating_face is not None and self._floating_face.isVisible():
+            self._floating_face.hide()
+            return
+        avatar = getattr(self.hud, "_avatar", None)
+        if avatar is None:
+            QMessageBox.information(self, "Floating face unavailable",
+                                    "Adesuwa's face renderer did not load in this session.")
+            return
+        if self._floating_face is None:
+            from gui.floating_face import FloatingFaceWindow
+            self._floating_face = FloatingFaceWindow(avatar, parent=None)
+            self._floating_face.visibility_changed.connect(self._refresh_float_face_button)
+        self._floating_face.show_near_corner()
+
+    def _refresh_float_face_button(self, visible: bool):
+        if hasattr(self, "_float_face_btn"):
+            self._float_face_btn.setText("HIDE FACE" if visible else "FLOAT FACE")
+            self._float_face_btn.setStyleSheet(btn_css("on" if visible else "choice", "center"))
+
+    def _request_listen_only_toggle(self, _checked: bool = False):
+        callback = self.on_listen_only_toggle
+        if callable(callback):
+            callback()
+        else:
+            self._log.append_log("SYS: Listening-mode control is not connected to the assistant session.")
+
+    def _set_listen_only_visual(self, enabled: bool):
+        self._listen_only_active = bool(enabled)
+        if hasattr(self, "_listen_mode_btn"):
+            self._listen_mode_btn.setChecked(self._listen_only_active)
+            self._listen_mode_btn.setText("RESUME VOICE" if enabled else "QUIET LISTEN")
+            self._listen_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
+            self._listen_mode_btn.setToolTip(
+                "Silent listening is active; click to resume replies." if enabled
+                else "Toggle silent listening; click again to resume spoken replies."
+            )
+
     def _toggle_always_on_top(self):
         self._always_on_top = not self._always_on_top
         try:
@@ -1319,6 +1362,24 @@ class MainWindow(QMainWindow):
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
         name_col.addWidget(self._sub_lbl)
         lay.addLayout(name_col)
+
+        self._float_face_btn = QPushButton("FLOAT FACE")
+        self._float_face_btn.setToolTip("Show Adesuwa's face as a draggable desktop companion")
+        self._float_face_btn.setFixedSize(96, 30)
+        self._float_face_btn.setFont(hud_font(8, QFont.Weight.Bold))
+        self._float_face_btn.setStyleSheet(btn_css("choice", "center"))
+        self._float_face_btn.clicked.connect(self._toggle_floating_face)
+        lay.addWidget(self._float_face_btn)
+
+        self._listen_mode_btn = QPushButton("QUIET LISTEN")
+        self._listen_mode_btn.setToolTip("Toggle silent listening; click again to resume spoken replies")
+        self._listen_mode_btn.setCheckable(True)
+        self._listen_mode_btn.setFixedSize(104, 30)
+        self._listen_mode_btn.setFont(hud_font(8, QFont.Weight.Bold))
+        self._listen_mode_btn.setStyleSheet(btn_css("off", "center"))
+        self._listen_mode_btn.clicked.connect(self._request_listen_only_toggle)
+        lay.addWidget(self._listen_mode_btn)
+
         lay.addStretch()
 
         self._state_chip = StateChip()
@@ -3360,6 +3421,13 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(cmd,), daemon=True).start()
 
     # ────────────────────────────────────────────────────────────────────────────
+
+    def closeEvent(self, event):
+        # The desktop companion is an independent top-level window so it remains
+        # visible when the main HUD is minimized; close both when exiting.
+        if self._floating_face is not None:
+            self._floating_face.shutdown()
+        super().closeEvent(event)
 
     def _do_interrupt(self):
         if self.on_interrupt:
