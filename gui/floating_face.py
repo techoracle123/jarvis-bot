@@ -102,6 +102,18 @@ class FloatingFaceWindow(QWidget):
                 button.setGeometry(4 + col * ((self.width() - 8) // 4), 4 + row * 29,
                                    (self.width() - 12) // 4, 26)
 
+    def show_near_corner(self) -> None:
+        """Show the face at its saved position, or the default screen corner."""
+        if not self.isVisible():
+            # A saved geometry may belong to a monitor that has since been
+            # disconnected; keep the recovery path useful when reopened.
+            frame = self.frameGeometry()
+            screen = QApplication.screenAt(frame.center())
+            if screen is None:
+                self._move_to_default_corner()
+            self.show()
+            self.raise_()
+
     def set_state(self, state: str, muted: bool | None = None) -> None:
         self._state = str(state or "LISTENING").upper()
         if muted is not None:

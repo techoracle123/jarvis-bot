@@ -12,6 +12,22 @@ from core.echo import EchoGuard
 
 @unittest.skipIf(np is None, "numpy is required to test echo classification")
 class EchoGuardTests(unittest.TestCase):
+    def test_interruption_sensitivity_modes_are_configurable(self):
+        fast = EchoGuard("fast")
+        balanced = EchoGuard("balanced")
+        resistant = EchoGuard("echo-resistant")
+        self.assertEqual(fast.required_blocks, 2)
+        self.assertGreater(balanced.required_blocks, fast.required_blocks)
+        self.assertGreater(resistant.required_blocks, balanced.required_blocks)
+        self.assertLess(fast.threshold, balanced.threshold)
+        self.assertGreater(resistant.threshold, balanced.threshold)
+
+    def test_unknown_interruption_sensitivity_falls_back_to_balanced(self):
+        guard = EchoGuard("not-a-mode")
+        self.assertEqual(guard.sensitivity, "balanced")
+        guard.set_sensitivity("FAST")
+        self.assertEqual(guard.sensitivity, "fast")
+
     def test_clearly_distinct_voice_can_interrupt_during_calibration(self):
         guard = EchoGuard()
         now = time.monotonic()

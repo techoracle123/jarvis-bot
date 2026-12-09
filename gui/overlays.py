@@ -754,7 +754,8 @@ class AudioDeviceOverlay(_HudOverlay):
     is plugged in. 'ADESUWA can't hear me' is usually 'ADESUWA is listening to the
     webcam'."""
 
-    picked = pyqtSignal()      # emitted after Apply, when something changed
+    picked = pyqtSignal()      # emitted after Apply, when a device changed
+    sensitivity_changed = pyqtSignal(str)
 
     # THESE EXIST BECAUSE QTimer.singleShot FROM A WORKER THREAD NEVER FIRES.
     #
@@ -777,7 +778,7 @@ class AudioDeviceOverlay(_HudOverlay):
     def __init__(self, parent=None):
         super().__init__(parent)
         from core.audio_devices import list_devices, DEFAULT_LABEL
-        from memory.config_manager import get_input_device, get_output_device
+        from memory.config_manager import get_input_device, get_output_device, load_api_keys
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -902,6 +903,27 @@ class AudioDeviceOverlay(_HudOverlay):
         lay.addSpacing(4)
         self._out_box = _row("SPEAKERS — what ADESUWA talks through",
                              "output", get_output_device())
+
+        config = load_api_keys()
+        self._initial_sensitivity = str(config.get("barge_in_sensitivity") or "balanced")
+        cap = QLabel("VOICE INTERRUPT SENSITIVITY")
+        cap.setFont(hud_font(8))
+        cap.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        lay.addSpacing(4)
+        lay.addWidget(cap)
+        self._sensitivity_box = QComboBox()
+        self._sensitivity_box.setFont(hud_font(9))
+        self._sensitivity_box.setFixedHeight(30)
+        self._sensitivity_box.setStyleSheet(_combo_css)
+        for label, value in (("Fast — interrupts quickly", "fast"),
+                             ("Balanced — recommended", "balanced"),
+                             ("Echo-resistant — fewer false cuts", "echo-resistant")):
+            self._sensitivity_box.addItem(label, value)
+        idx = self._sensitivity_box.findData(self._initial_sensitivity)
+        self._sensitivity_box.setCurrentIndex(idx if idx >= 0 else 1)
+        self._sensitivity_box.setToolTip(
+            "Fast reacts sooner but may mistake speaker echo for you. Echo-resistant waits longer.")
+        lay.addWidget(self._sensitivity_box)
 
         # ── Output volume, beside the output device ──────────────────────────
         #
@@ -1091,7 +1113,7 @@ class AudioDeviceOverlay(_HudOverlay):
 
     def _apply(self):
         from memory.config_manager import (
-            get_input_device, get_output_device,
+            get_input_device, get_output_device, update_config,
             save_input_device, save_output_device,
         )
         new_in  = self._in_box.currentData()  or ""
@@ -1099,9 +1121,14 @@ class AudioDeviceOverlay(_HudOverlay):
         changed = (new_in != get_input_device()) or (new_out != get_output_device())
         save_input_device(new_in)
         save_output_device(new_out)
+        sensitivity = str(self._sensitivity_box.currentData() or "balanced")
+        if sensitivity != self._initial_sensitivity:
+            update_config(barge_in_sensitivity=sensitivity)
+            self._initial_sensitivity = sensitivity
+            self.sensitivity_changed.emit(sensitivity)
         self.hide()
-        # Only rebuild the session if something actually moved — a no-op Apply
-        # should not cost a reconnect.
+        # Only rebuild the session if a device actually moved — a no-op Apply
+        # should not cost a reconnect. Sensitivity updates are live and need no reconnect.
         if changed:
             self.picked.emit()
 

@@ -647,7 +647,12 @@ class JarvisLive:
         self._ptt_held             = False
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
-        self._echo                 = EchoGuard()
+        try:
+            from memory.config_manager import load_api_keys
+            _barge_mode = load_api_keys().get("barge_in_sensitivity", "balanced")
+        except Exception:
+            _barge_mode = "balanced"
+        self._echo                 = EchoGuard(sensitivity=_barge_mode)
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -671,6 +676,7 @@ class JarvisLive:
         self.ui.on_mute_change    = self._on_mute_change
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_barge_sensitivity_change = self._set_barge_sensitivity
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -1193,6 +1199,10 @@ class JarvisLive:
         appear to do nothing. Losing context here is acceptable because changing
         voice is a deliberate, rare act; losing it on a dropped packet was not."""
         self.request_reconnect(keep_context=False, reason="new voice")
+
+    def _set_barge_sensitivity(self, mode: str):
+        """Apply the selected interruption behavior without rebuilding audio."""
+        self._echo.set_sensitivity(mode)
 
     def _on_audio_device_change(self):
         """Microphone or speaker changed. Both streams are opened inside the

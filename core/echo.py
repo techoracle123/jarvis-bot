@@ -122,8 +122,10 @@ class EchoGuard:
     small FFT each.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, sensitivity: str = "balanced") -> None:
         self._lock = threading.RLock()
+        self._sensitivity = "balanced"
+        self.set_sensitivity(sensitivity)
         self._hist: list[tuple[float, np.ndarray, float]] = []   # (t, bands, level)
         self._gain = 0.6          # mic level per unit of output level; learned
         self._seen = 0            # how many echo blocks the estimate has seen
@@ -160,14 +162,29 @@ class EchoGuard:
         """
         return self._floor < _UNRELIABLE_FLOOR
 
+    def set_sensitivity(self, value: str) -> None:
+        """Set fast, balanced, or echo-resistant barge-in behavior."""
+        value = str(value or "balanced").strip().casefold().replace("_", "-")
+        self._sensitivity = value if value in {"fast", "balanced", "echo-resistant"} else "balanced"
+
+    @property
+    def sensitivity(self) -> str:
+        return self._sensitivity
+
     @property
     def threshold(self) -> float:
         """The residual a block must clear right now to count as a voice."""
-        return max(_MIN_USER, self._head * _HEAD_MULT)
+        factor = {"fast": 0.78, "balanced": 1.0, "echo-resistant": 1.22}[self._sensitivity]
+        floor = {"fast": 0.11, "balanced": _MIN_USER, "echo-resistant": 0.20}[self._sensitivity]
+        return max(floor, self._head * _HEAD_MULT * factor)
 
     @property
     def required_blocks(self) -> int:
         """Consecutive positive blocks before an interruption is believed."""
+        if self._sensitivity == "fast":
+            return 2
+        if self._sensitivity == "echo-resistant":
+            return 5 if self.reliable else 7
         return _BLOCKS_NORMAL if self.reliable else _BLOCKS_NOISY
 
     @property

@@ -166,6 +166,7 @@ class MainWindow(QMainWindow):
         self.on_mute_change    = None   # callable: (muted: bool) -> None
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
+        self.on_barge_sensitivity_change = None  # callable: (mode: str) -> None
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
@@ -3339,6 +3340,7 @@ class MainWindow(QMainWindow):
     def _open_audio_devices(self):
         ov = AudioDeviceOverlay(parent=self.centralWidget())
         ov.picked.connect(self._on_audio_devices_applied)
+        ov.sensitivity_changed.connect(self._on_barge_sensitivity_changed)
         self._centre_overlay(ov)
         self._audio_overlay = ov            # keep a reference so it isn't GC'd
 
@@ -3346,6 +3348,11 @@ class MainWindow(QMainWindow):
         self._log.append_log("SYS: Audio devices updated.")
         if self.on_audio_device_change:
             self.on_audio_device_change()
+
+    def _on_barge_sensitivity_changed(self, mode: str):
+        if self.on_barge_sensitivity_change:
+            self.on_barge_sensitivity_change(str(mode))
+        self._log.append_log(f"SYS: Voice interruption sensitivity set to {mode}.")
 
     # ── Engine & providers ───────────────────────────────────────────────────
 
