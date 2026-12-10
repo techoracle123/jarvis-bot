@@ -226,6 +226,11 @@ class ProvidersOverlay(_HudOverlay):
         self._sidecar = self._normalise(get_sidecar_provider(), "llm")
         self._coding = self._normalise(get_coding_provider(), "llm")
         self._sidecar_first = get_sidecar_first()
+        # The Live model list is edited outside the provider forms, so it needs
+        # its own draft: a rebuild triggered by an arriving model list would
+        # otherwise throw away what was just typed.
+        self._live_draft = ""
+        self._live_edit = None
         self._rebuild_body()
 
         outer.addWidget(self._footer)
@@ -613,11 +618,59 @@ class ProvidersOverlay(_HudOverlay):
                 "Pick MY OWN SETUP above to run it on your own machine, or "
                 "through another company's model.", 7, C.TEXT_DIM))
             self._body_lay.addWidget(w)
+            self._body_lay.addWidget(self._live_models_box())
 
         self._body_lay.addWidget(self._sidecar_box_widget())
         self._body_lay.addWidget(self._coding_box_widget())
         self._body_lay.addStretch(1)
         self._update_footer()
+
+    def _live_models_box(self) -> QWidget:
+        """Which Live models to try, in order.
+
+        The conversation model is not a free choice — it has to accept spoken
+        output and the realtime config — so the app ships two known-good rungs
+        and lets the user name others. Whatever is listed here is tried BEFORE
+        the built-ins, which stay as the fallback.
+        """
+        from memory.config_manager import get_live_models
+
+        head = self._label("🎙  LIVE MODELS  (optional)", 9, C.PRI, bold=True)
+        w, lay = self._box([
+            head,
+            self._label(
+                "One per line, or separated by commas — first one is tried first. "
+                "The two built-in models are always kept as the fallback, so "
+                "listing your own cannot leave you with nothing that works.",
+                7, C.TEXT_DIM)])
+        stored = get_live_models()
+        draft = self._live_draft or "\n".join(stored)
+        self._live_edit = self._line(draft)
+        self._live_edit.setPlaceholderText("models/your-live-model")
+        self._live_edit.textChanged.connect(self._live_draft_changed)
+        lay.addWidget(self._live_edit)
+        return w
+
+    def _live_draft_changed(self, text: str) -> None:
+        self._live_draft = text
+
+    @staticmethod
+    def _parse_live_models(text: str) -> list:
+        """Accept newlines and commas; drop blanks and duplicates."""
+        raw = (text or "").replace(",", "\n").split("\n")
+        out: list = []
+        for item in raw:
+            name = item.strip()
+            if name and name not in out:
+                out.append(name)
+        return out
+
+    def _save_live_models(self) -> None:
+        from memory.config_manager import save_live_models
+        try:
+            save_live_models(self._parse_live_models(self._live_draft))
+        except Exception:
+            pass
 
     def _slot_box(self, slot: str, num: str, name: str, what: str) -> QWidget:
         head = self._label(f"{num}  {name}", 9, C.PRI, bold=True)
@@ -1026,6 +1079,8 @@ class ProvidersOverlay(_HudOverlay):
                 save_provider_config(pid, self._values(pid))
             except Exception:
                 pass
+        if self._live_draft.strip():
+            self._save_live_models()
 
     def _say(self, pid: str, text: str, colour: str) -> None:
         lb = self._status.get(pid)
@@ -1146,6 +1201,7 @@ class ProvidersOverlay(_HudOverlay):
             sidecar_first=self._first_combo.currentData() == "before",
             coding=self._coding,
         )
+        self._save_live_models()
 
         # Providers are cached by configuration; a changed setting must not go
         # on being served by an object built from the old one.
@@ -1177,7 +1233,12 @@ class ProvidersOverlay(_HudOverlay):
         mode, pipe = get_provider_mode(), dict(get_pipeline())
         used = {sid: get_provider_config(sid) for sid in pipe.values() if sid} \
             if mode == "pipeline" else {}
-        return json.dumps([mode, pipe, used], sort_keys=True, default=str)
+        # The Live ladder is part of what the conversation engine is built from:
+        # without it, naming a new model would not reconnect and would look like
+        # the setting had been ignored.
+        from memory.config_manager import get_live_models
+        return json.dumps([mode, pipe, used, get_live_models()],
+                          sort_keys=True, default=str)
 
 
 # Mark 58: the HUD frame, as on every other pop-up (gui/overlays._framed).

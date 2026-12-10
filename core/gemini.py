@@ -335,14 +335,34 @@ def is_gone_error(err: str) -> bool:
             or "permission" in low or "403" in err)
 
 
+def live_models() -> tuple[str, ...]:
+    """The Live ladder: the user's own rungs first, then the built-in two.
+
+    Order matters. A model the user named is tried before the defaults, so
+    adding one changes what runs without removing what already worked. The
+    built-ins stay at the bottom of the ladder as the fallback.
+    """
+    try:
+        from memory.config_manager import get_live_models
+        custom = list(get_live_models())
+    except Exception:
+        custom = []
+    out: list[str] = []
+    for name in tuple(custom) + tuple(LIVE_MODELS):
+        if name and name not in out:
+            out.append(name)
+    return tuple(out)
+
+
 def live_model() -> str:
     """The Live model to open the conversation with: the first rung that is not
     resting. If every one is resting the ladder is used from the top anyway —
     refusing to connect at all is never the better answer."""
-    for m in LIVE_MODELS:
+    ladder = live_models()
+    for m in ladder:
         if not _cooling(m):
             return m
-    return LIVE_MODELS[0]
+    return ladder[0]
 
 
 def note_live_failure(model: str, err: str) -> bool:

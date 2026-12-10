@@ -3277,6 +3277,12 @@ class JarvisLive:
                 LIVE_MODEL = _gemini.live_model()
                 live_model = LIVE_MODEL
                 print(f"[ADESUWA] Live model: {live_model}")
+                # When the user has named their own rungs, say what the whole
+                # ladder is: which model answered is only diagnosable if the
+                # list it was chosen from is visible.
+                _ladder = _gemini.live_models()
+                if len(_ladder) > 1:
+                    print("[ADESUWA] Live model ladder: " + " | ".join(_ladder))
 
                 _resumed_with = self._resume_handle is not None
 

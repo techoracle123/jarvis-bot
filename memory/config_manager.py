@@ -118,6 +118,38 @@ def load_api_keys() -> dict:
 def get_gemini_key() -> str | None:
     return load_api_keys().get("gemini_api_key")
 
+
+def get_live_models() -> list[str]:
+    """Live models the user added themselves, most preferred first.
+
+    The conversation model is not a free choice: a Live model has to accept
+    `response_modalities=["AUDIO"]` and the realtime config, so an arbitrary
+    name can fail to connect. Letting the user name their own rungs — instead
+    of this app guessing at model names — is how extra models get added without
+    breaking the two that are known to work.
+    """
+    raw = load_api_keys().get("live_models")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        name = str(item or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def save_live_models(models) -> None:
+    """Replace the user's Live model list, dropping blanks and duplicates."""
+    clean: list[str] = []
+    for item in models or []:
+        name = str(item or "").strip()
+        if name and name not in clean:
+            clean.append(name)
+    update_config(live_models=clean)
+
 def is_configured() -> bool:
     key = get_gemini_key()
     return bool(key and len(key) > 15)
