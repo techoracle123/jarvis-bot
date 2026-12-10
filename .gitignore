@@ -1,37 +1,46 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
-# Runtime / personal data (never commit)
-data/
-*.db
-*.sqlite
-*.sqlite3
-runtime/
-logs/
-*.log
-
-# Credentials / secrets
+# Personal credentials and linked sessions; never commit these.
+config/api_keys.json
+config/certs/
+config/whatsapp_web/
+**/token*.json
+**/client_secret*.json
+*credentials*.json
 .env
 .env.*
-*.key
-*.pem
-credentials*
-secrets*
-config.local.json
-*.token
 
-# OS / editor
+# Per-user settings and assistant memory.
+config/trading.json
+memory/long_term.json
+memory/routines.json
+memory/*.db
+memory/trading/
+
+# Python build noise.
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments.
+.venv/
+venv/
+env/
+ENV/
+
+# Editors and operating systems.
+.vscode/
+.idea/
+*.swp
 .DS_Store
 Thumbs.db
-*.swp
-.idea/
-.vscode/
+desktop.ini
+
+# Runtime output.
+*.log
+logs/
+downloads/
+screenshots/

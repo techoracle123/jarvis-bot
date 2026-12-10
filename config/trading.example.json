@@ -1,0 +1,5 @@
+{
+  "deriv_ws_url": "wss://api.derivws.com/trading/v1/options/ws/public",
+  "default_timeframe": "1h",
+  "chart_open_in_browser": true
+}

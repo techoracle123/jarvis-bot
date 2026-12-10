@@ -1,94 +1,63 @@
 import unittest
 
-from jarvis_bot.core.voice_commands import (
-    CommandType,
-    is_wake_word,
-    normalize_text,
-    parse_command,
-    parse_commands,
-)
+from core.voice_commands import BargeInGate, parse_voice_command
 
 
-class ParserTests(unittest.TestCase):
-    def test_normalize(self):
-        self.assertEqual(normalize_text("  Listen   ONLY "), "listen only")
+class VoiceCommandTests(unittest.TestCase):
+    def test_timed_mic_privacy_pause(self):
+        command = parse_voice_command("Hey Adesuwa, stop listening for 5 minutes")
+        self.assertEqual((command.action, command.duration_seconds), ("mute_mic", 300))
 
-    def test_wake_word(self):
-        self.assertTrue(is_wake_word("hey Adesuwa"))
-        self.assertTrue(is_wake_word("Adesuwa"))
-        self.assertFalse(is_wake_word("what time is it"))
+    def test_mute_without_duration_uses_safe_temporary_default(self):
+        command = parse_voice_command("go mute")
+        self.assertEqual((command.action, command.duration_seconds), ("mute_mic", 300))
+        self.assertEqual(parse_voice_command("Adesuwa, go to sleep for ten minutes").duration_seconds, 600)
+        self.assertEqual(parse_voice_command("pause listening").action, "mute_mic")
 
-    def assertType(self, text, expected):
-        self.assertEqual(parse_command(text).type, expected, text)
+    def test_unmute_and_resume_phrases(self):
+        self.assertEqual(parse_voice_command("unmute the microphone").action, "unmute_mic")
+        self.assertEqual(parse_voice_command("resume listening").action, "unmute_mic")
 
-    def test_listen_only_commands(self):
-        self.assertType("listen only", CommandType.ENTER_LISTEN_ONLY)
-        self.assertType("go listen only mode", CommandType.ENTER_LISTEN_ONLY)
-        self.assertType("stop talking", CommandType.ENTER_LISTEN_ONLY)
-        self.assertType("stop listening", CommandType.EXIT_LISTEN_ONLY)
-        self.assertType("exit listen only", CommandType.EXIT_LISTEN_ONLY)
-        self.assertType("talk to me", CommandType.EXIT_LISTEN_ONLY)
+    def test_quiet_output_does_not_mute_the_microphone(self):
+        command = parse_voice_command("keep quiet for 2 minutes")
+        self.assertEqual((command.action, command.duration_seconds), ("quiet_output", 120))
+        self.assertEqual(parse_voice_command("resume speaking").action, "resume_output")
 
-    def test_recap_and_clear(self):
-        self.assertType("what did you hear", CommandType.RECAP)
-        self.assertType("recap", CommandType.RECAP)
-        self.assertType("clear notes", CommandType.CLEAR_NOTES)
-        self.assertType("forget that", CommandType.CLEAR_NOTES)
+    def test_stop_speaking_is_one_response_only(self):
+        command = parse_voice_command("stop speaking")
+        self.assertEqual((command.action, command.duration_seconds), ("quiet_output", 0))
 
-    def test_teaching_commands(self):
-        self.assertType("teaching mode", CommandType.ENTER_TEACHING)
-        self.assertType("start teaching", CommandType.ENTER_TEACHING)
-        self.assertType("stop teaching", CommandType.EXIT_TEACHING)
-        self.assertType("back to listening", CommandType.EXIT_TEACHING)
+    def test_teaching_mode_controls(self):
+        self.assertEqual(parse_voice_command("Hey Adesuwa, teaching mode on").action,
+                         "teaching_mode_on")
+        self.assertEqual(parse_voice_command("be my teaching assistant").action,
+                         "teaching_mode_on")
+        self.assertEqual(parse_voice_command("teaching mode off").action,
+                         "teaching_mode_off")
+        self.assertIsNone(parse_voice_command("what is the meaning of photosynthesis"))
 
-    def test_trading_commands(self):
-        self.assertType("switch to trading mode", CommandType.SWITCH_TRADING)
-        self.assertType("open trading", CommandType.SWITCH_TRADING)
-        self.assertType("close trading", CommandType.CLOSE_TRADING)
+    def test_persistent_listen_only_and_resume_phrases(self):
+        self.assertEqual(parse_voice_command("Adesuwa, listen quietly").action, "listen_only_on")
+        self.assertEqual(parse_voice_command("stay in listening mode").action, "listen_only_on")
+        for phrase in ("listen without talking", "listen but don't speak", "listen and don't talk",
+                       "stay silent while I speak", "hear me but don't reply", "just listen"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "listen_only_on")
+        self.assertEqual(parse_voice_command("Adesuwa, what's up").action, "resume_output")
+        self.assertEqual(parse_voice_command("you can talk now").action, "resume_output")
 
-    def test_project_builder_commands(self):
-        self.assertType("project builder", CommandType.OPEN_PROJECT_BUILDER)
-        self.assertType("open project builder", CommandType.OPEN_PROJECT_BUILDER)
-        self.assertType("close project builder", CommandType.CLOSE_PROJECT_BUILDER)
+    def test_normal_conversation_is_not_treated_as_a_control(self):
+        self.assertIsNone(parse_voice_command("Can you explain how microphone mute works?"))
+        self.assertIsNone(parse_voice_command("Tell me why people keep quiet."))
 
-    def test_routines_reminders_focus(self):
-        self.assertType("start morning routine", CommandType.START_ROUTINE)
-        self.assertEqual(parse_command("start morning routine").args.get("name"), "morning")
-        self.assertType("stop routine", CommandType.STOP_ROUTINE)
-        self.assertType("start focus", CommandType.START_FOCUS)
-        self.assertType("stop focus", CommandType.STOP_FOCUS)
-        cmd = parse_command("remind me to call the bank")
-        self.assertEqual(cmd.type, CommandType.SET_REMINDER)
-        self.assertIn("call the bank", cmd.args.get("text", ""))
-
-    def test_memory_and_news(self):
-        self.assertType("show memories", CommandType.SHOW_MEMORIES)
-        self.assertType("what do you remember", CommandType.SHOW_MEMORIES)
-        self.assertType("delete a memory", CommandType.DELETE_MEMORY)
-        self.assertType("what's the news", CommandType.NEWS)
-
-    def test_unknown(self):
-        self.assertEqual(parse_command("the weather is nice").type, CommandType.UNKNOWN)
-
-    def test_parse_commands_sorted(self):
-        cmds = parse_commands("switch to trading mode and close notes")
-        self.assertGreaterEqual(len(cmds), 2)
-        self.assertEqual([c.confidence for c in cmds], sorted([c.confidence for c in cmds], reverse=True))
-
-    def test_mode_change_flag(self):
-        self.assertTrue(parse_command("listen only").is_mode_change)
-        self.assertFalse(parse_command("recap").is_mode_change)
-
-    def test_trading_diagnostics_commands(self):
-        self.assertType("run a backtest", CommandType.RUN_BACKTEST)
-        self.assertType("show paper trades", CommandType.SHOW_PAPER)
-        self.assertType("open a paper trade", CommandType.OPEN_PAPER_TRADE)
-        self.assertType("show diagnostics", CommandType.SHOW_DIAGNOSTICS)
-
-    def test_news_opt_in_commands(self):
-        self.assertType("enable news", CommandType.ENABLE_NEWS)
-        self.assertType("turn off the news", CommandType.DISABLE_NEWS)
-        self.assertType("what's the news", CommandType.NEWS)
+    def test_barge_in_requires_consecutive_non_echo_frames(self):
+        gate = BargeInGate()
+        self.assertIsNone(gate.feed(True, b"a", 3))
+        self.assertIsNone(gate.feed(True, b"b", 3))
+        self.assertIsNone(gate.feed(False, b"echo", 3))
+        self.assertIsNone(gate.feed(True, b"c", 3))
+        self.assertIsNone(gate.feed(True, b"d", 3))
+        self.assertEqual(gate.feed(True, b"e", 3), [b"c", b"d", b"e"])
 
 
 if __name__ == "__main__":
