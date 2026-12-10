@@ -678,13 +678,21 @@ class ConfirmBanner(_HudOverlay):
     answered = pyqtSignal(bool)
     _OW = 430
 
-    def __init__(self, title: str, detail: str, parent=None):
+    # The wording is a parameter because the same banner shape serves two
+    # different questions: an irreversible action ("CONFIRM"/"CANCEL") and an
+    # offer to speak ("HEAR IT?"/"YES, TELL ME"). The second is not a warning
+    # and must not be styled like one.
+    def __init__(self, title: str, detail: str, parent=None, *,
+                 header: str = "⚠  CONFIRM",
+                 yes_label: str = "▸  CONFIRM",
+                 no_label: str = "CANCEL",
+                 accent: str = C.ACC):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
             ConfirmBanner {{
                 background: rgba(14, 3, 0, 250);
-                border: 1px solid {C.ACC};
+                border: 1px solid {accent};
                 border-radius: 0px;
             }}
         """)
@@ -694,9 +702,9 @@ class ConfirmBanner(_HudOverlay):
         lay.setContentsMargins(20, 16, 20, 16)
         lay.setSpacing(8)
 
-        hdr = QLabel("⚠  CONFIRM")
+        hdr = QLabel(header)
         hdr.setFont(hud_font(11, QFont.Weight.Bold))
-        hdr.setStyleSheet(f"color: {C.ACC}; background: transparent;")
+        hdr.setStyleSheet(f"color: {accent}; background: transparent;")
         lay.addWidget(hdr)
 
         ttl = QLabel(title)
@@ -714,19 +722,19 @@ class ConfirmBanner(_HudOverlay):
 
         row = QHBoxLayout(); row.setSpacing(8)
 
-        yes = QPushButton("▸  CONFIRM")
+        yes = QPushButton(yes_label)
         yes.setFixedHeight(32)
         yes.setFont(hud_font(9, QFont.Weight.Bold))
         yes.setCursor(Qt.CursorShape.PointingHandCursor)
         yes.setStyleSheet(f"""
-            QPushButton {{ background: transparent; color: {C.ACC};
-                border: 1px solid {C.ACC}; border-radius: 3px; }}
+            QPushButton {{ background: transparent; color: {accent};
+                border: 1px solid {accent}; border-radius: 3px; }}
             QPushButton:hover {{ background: rgba(255,107,0,40); }}
         """)
         yes.clicked.connect(lambda: self.answered.emit(True))
         row.addWidget(yes)
 
-        no = QPushButton("CANCEL")
+        no = QPushButton(no_label)
         no.setFixedHeight(32)
         no.setFont(hud_font(9))
         no.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -739,8 +747,8 @@ class ConfirmBanner(_HudOverlay):
         row.addWidget(no)
         lay.addLayout(row)
 
-        # Default focus on CANCEL: if someone hits Enter without reading, the
-        # safe answer wins.
+        # Default focus on the safe answer: if someone hits Enter without
+        # reading, nothing happens that they did not choose.
         no.setDefault(True)
         no.setFocus()
 

@@ -213,6 +213,14 @@ class JarvisUI:
         """Thread-safe: take the gate down."""
         self._win._confirm_hide_sig.emit()
 
+    def show_announce(self, title: str, detail: str) -> None:
+        """Thread-safe: put an offer to speak on the yes/no banner."""
+        self._win._announce_sig.emit(str(title)[:120], str(detail)[:300])
+
+    def hide_announce(self) -> None:
+        """Thread-safe: take the offer down."""
+        self._win._announce_hide_sig.emit()
+
     def request_location_consent(self) -> bool:
         """Ask the user before a one-shot approximate-IP weather lookup."""
         return bool(self._win.request_location_consent())

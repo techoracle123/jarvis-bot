@@ -428,6 +428,32 @@ def save_news_enabled(enabled: bool) -> None:
     _save_flag("news_enabled", bool(enabled))
 
 
+# ── Announcement gate ────────────────────────────────────────────────────────
+# Nothing the assistant decides to say on its own is said until the user has
+# said yes — out loud or on the yes/no banner. The default is the strict one:
+# every source asks, including a reminder the user set themselves.
+
+def get_announce_gate_enabled() -> bool:
+    """The one switch that turns the whole gate off."""
+    return bool(load_api_keys().get("announce_gate_enabled", True))
+
+
+@_locked
+def save_announce_gate_enabled(enabled: bool) -> None:
+    _save_flag("announce_gate_enabled", bool(enabled))
+
+
+def get_announce_policy() -> dict:
+    """source -> 'ask' | 'always' | 'never'. Missing sources ask."""
+    value = load_api_keys().get("announce_policy")
+    return dict(value) if isinstance(value, dict) else {}
+
+
+@_locked
+def save_announce_policy(table: dict) -> None:
+    _save_flag("announce_policy", dict(table or {}))
+
+
 # ── Audio devices ────────────────────────────────────────────────────────────
 # Stored as device NAMES, not sounddevice indices. Indices shift every time a
 # USB device is plugged in or removed, so a saved index silently starts pointing

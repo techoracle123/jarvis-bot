@@ -86,6 +86,7 @@ from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
+from core                      import announce as announce_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
@@ -1153,6 +1154,36 @@ class JarvisLive:
         except Exception as e:
             print(f"[Monitor] ⚠️ Background check error: {e}")
 
+    def _offer_coroutine(self, source: str, title: str, factory) -> None:
+        """Offer a coroutine-shaped thing (the two-phase briefing)."""
+        loop = getattr(self, "_loop", None)
+        if loop is None:
+            return
+
+        def deliver():
+            asyncio.run_coroutine_threadsafe(factory(), loop)
+
+        try:
+            announce_gate.offer(source=source, title=title, body=title, deliver=deliver)
+        except Exception as e:
+            print(f"[Announce] gate unavailable, running it directly: {e}")
+            deliver()
+
+    def _offer_speech(self, source: str, title: str, instruction: str) -> None:
+        """Say something unprompted only after the user says yes.
+
+        The fallback proactive loops (used when the routine engine could not
+        load) and the system-metric alerts speak outside the routine engine, so
+        they go through the same gate rather than around it. If the gate itself
+        is unavailable they say it at once — the previous behaviour.
+        """
+        try:
+            announce_gate.offer(source=source, title=title, body=title,
+                                deliver=lambda: self.plugin_say(instruction))
+        except Exception as e:
+            print(f"[Announce] gate unavailable, saying it directly: {e}")
+            self.plugin_say(instruction)
+
     def plugin_say(self, instruction: str) -> None:
         """
         Thread-safe speech channel for plugins: lets a plugin ask ADESUWA to
@@ -1663,6 +1694,18 @@ class JarvisLive:
         self._publish_mode_state()
 
     def _apply_voice_command(self, command) -> None:
+        if command.action in ("announce_yes", "announce_no"):
+            # core.announce already delivered or dropped it; there is nothing
+            # left to do, and certainly nothing to say.
+            return
+
+        if command.action in ("announce_on", "announce_off"):
+            announce_gate.set_gate_enabled(command.action == "announce_on")
+            self.speak("Understood — I will ask before I say anything unprompted."
+                       if command.action == "announce_on" else
+                       "Understood — I will just tell you from now on.")
+            return
+
         if command.action == "diagnostics":
             s = self._mode_state
             said = mode_state.describe(s) + [
@@ -2959,13 +3002,11 @@ class JarvisLive:
                 speaking = self._is_speaking
             if speaking or (time.monotonic() - self._last_user_speech) < 10:
                 continue
-            try:
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": alert}]},
-                    turn_complete=True,
-                )
-            except Exception as e:
-                print(f"[Monitor] ⚠️ Could not send alert: {e}")
+            # A threshold alert is still nobody asking for it. Offer it.
+            self._offer_speech(
+                "system", "System alert",
+                f"{alert}\n\nSay this to the user in their own language, briefly.",
+            )
 
     # ── Background monitor ──────────────────────────────────────────────────────
 
@@ -2990,11 +3031,8 @@ class JarvisLive:
                                 f"Inform the user about this development naturally in {lang}. "
                                 "One brief sentence only."
                             )
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": msg}]},
-                                turn_complete=True,
-                            )
-                            print("[ADESUWA] Monitor alert sent.")
+                            self._offer_speech("monitor", "Monitor alert", msg)
+                            print("[ADESUWA] Monitor alert offered.")
                             await asyncio.sleep(6)   # gap between consecutive alerts
                     except Exception as e:
                         print(f"[Monitor] ⚠️ Background check error: {e}")
@@ -3033,11 +3071,8 @@ class JarvisLive:
                     monitors     = monitors or None,
                     recent_turns = recent_turns or None,
                 )
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": prompt}]},
-                    turn_complete=True,
-                )
-                print("[ADESUWA] Proactive check-in.")
+                self._offer_speech("checkin", "Check-in", prompt)
+                print("[ADESUWA] Proactive check-in offered.")
             except Exception as e:
                 print(f"[Proactive] ⚠️ {e}")
 
@@ -3242,6 +3277,16 @@ class JarvisLive:
             hide = self.ui.hide_confirm,
             log  = self.ui.write_log,
         )
+        # The announcement gate: an unprompted thing is OFFERED (a spoken
+        # question and a yes/no banner) and only said after a yes. Bound here,
+        # once, like the confirmation gate above — the routine engine only ever
+        # calls host.offer() and knows nothing about any of this.
+        announce_gate.bind(
+            show = self.ui.show_announce,
+            hide = self.ui.hide_announce,
+            ask  = self.plugin_say,
+            log  = self.ui.write_log,
+        )
         set_trim_notifier(self.ui.write_log)
 
         # Tell the device picker the exact rates the streams open at, from the
@@ -3437,7 +3482,14 @@ class JarvisLive:
                         self._routines.session_started(self._awake)
                     elif not self._briefing_sent and get_brief_enabled() and self._awake:
                         self._briefing_sent = True
-                        tg.create_task(self._send_startup_briefing())
+                        # The routine engine gates the briefing when it loaded.
+                        # This is the fallback path, so it goes through the same
+                        # gate here rather than becoming the one unsolicited
+                        # thing left that nobody can turn off.
+                        self._offer_coroutine(
+                            "briefing", "Opening briefing",
+                            lambda: self._send_startup_briefing(),
+                        )
 
             except KeyboardInterrupt:
                 raise

@@ -51,6 +51,33 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if not value:
         return None
 
+    # A bare yes/no while an announcement is waiting is the ANSWER to that
+    # question, not a turn of conversation. Nothing downstream may interpret it
+    # as an ordinary request — "yes" must not become a half-answered turn.
+    # With nothing pending this returns None and the text is parsed normally.
+    try:
+        from core import announce
+        answered = announce.answer(value)
+    except Exception:
+        answered = None
+    if answered == "yes":
+        return VoiceCommand("announce_yes")
+    if answered == "no":
+        return VoiceCommand("announce_no")
+
+    # The announcement gate's own controls. These exist because a gate you
+    # cannot switch off is the next complaint.
+    if re.match(
+        r"^(?:stop asking|stop asking me|don't ask|do not ask|dont ask|just tell me|"
+        r"tell me directly|no need to ask|skip the asking|don't ask permission|"
+        r"do not ask permission|talk freely|speak freely)\b", value):
+        return VoiceCommand("announce_off")
+
+    if re.match(
+        r"^(?:ask before you speak|ask before you say|ask me first|always ask first|"
+        r"ask before telling me|start asking again|ask permission again)\b", value):
+        return VoiceCommand("announce_on")
+
     if re.match(r"^(?:unmute (?:the )?(?:mic|microphone)|resume listening|start listening again|listen again)\b", value):
         return VoiceCommand("unmute_mic")
 

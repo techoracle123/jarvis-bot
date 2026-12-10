@@ -317,6 +317,14 @@ class RoutineEngine:
     def tick(self) -> None:
         now = self._clock()
         dt = self.local_dt(now)
+        # An unanswered offer is dropped when it times out, so the banner does
+        # not sit on the HUD all afternoon. Routines are the only clock this
+        # app already runs for this kind of work, so the gate rides on it.
+        try:
+            from core import announce
+            announce.sweep()
+        except Exception:
+            pass
         ready = bool(self._host("ready", default=False))
         idle = float(self._host("idle_seconds", default=0.0) or 0.0)
         for r in self.list():
@@ -392,15 +400,21 @@ class RoutineEngine:
             # Called directly rather than through _host: a failure here is the
             # routine's result, and run_now has to be able to say so.
             if kind == "say":
-                self.host.say(r["text"])
+                result = self._deliver(r, "reminder", r["name"], r["text"],
+                                       lambda: self.host.say(r["text"]), manual)
             elif kind == "prompt":
-                self.host.prompt(self.prompt_text(r))
+                text = self.prompt_text(r)
+                result = self._deliver(r, "routine", r["name"], r["text"],
+                                       lambda: self.host.prompt(text), manual)
             elif kind == "task":
                 self.host.start_task(r["text"], r.get("agent") or "general",
                                      int(r.get("minutes") or 10), r.get("deliver") or "voice")
+                result = "ran"
             else:
-                self.host.builtin(r["builtin"], dict(r.get("options") or {}))
-            result = "ran"
+                name = str(r.get("builtin") or "routine")
+                result = self._deliver(r, name, r["name"], "",
+                                       lambda: self.host.builtin(name, dict(r.get("options") or {})),
+                                       manual)
         except Exception as e:
             result = f"failed: {type(e).__name__}: {e}"
             self._log(f"[Routines] '{r['name']}' {result}")
@@ -414,6 +428,31 @@ class RoutineEngine:
                 live.update(last_run=self._clock(), runs=int(live.get("runs") or 0) + 1, last_result=result)
                 self._save()
         return result
+
+    def _deliver(self, r: dict, source: str, title: str, body: str,
+                 deliver, manual: bool) -> str:
+        """Say it, or offer it first.
+
+        A host that implements `offer` gets the gate: the announcement is put to
+        the user as a question and only spoken after a yes. A host without it
+        (the tests, the cloud body, a plain CallbackHost) says it at once, which
+        is the behaviour every existing caller already has.
+
+        `manual` is a user pressing "run now" in the panel. They just asked for
+        it, so offering first would be asking twice.
+        """
+        fn = getattr(self.host, "offer", None)
+        if callable(fn) and not manual:
+            try:
+                outcome = fn(source=source, title=title, body=body, deliver=deliver)
+            except Exception as e:
+                self._log(f"[Routines] host.offer failed: {e}")
+                deliver()
+                return "ran"
+            return {"offered": "offered", "delivered": "ran",
+                    "suppressed": "suppressed"}.get(str(outcome), str(outcome))
+        deliver()
+        return "ran"
 
     def prompt_text(self, r: dict) -> str:
         dt = self.local_dt(self._clock())

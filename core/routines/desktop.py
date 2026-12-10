@@ -106,3 +106,12 @@ class CallbackHost:
     def start_task(self, text, agent, minutes, deliver):
         from core.tasks import desktop as tasks
         tasks.ensure().start(text, agent=agent, minutes=minutes, deliver=deliver, origin="routine")
+
+    def offer(self, *, source, title, body, deliver):
+        """Gate an unprompted announcement behind a yes.
+
+        The payload is NOT said here: core/announce offers it (a spoken question
+        plus a yes/no banner) and only calls `deliver` after the user says yes.
+        """
+        from core import announce
+        return announce.offer(source=source, title=title, body=body, deliver=deliver)

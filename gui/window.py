@@ -131,6 +131,8 @@ class MainWindow(QMainWindow):
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
+    _announce_sig   = pyqtSignal(str, str)   # (title, detail) — an offer to speak
+    _announce_hide_sig = pyqtSignal()
     _location_consent_sig = pyqtSignal(object)
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
@@ -171,6 +173,7 @@ class MainWindow(QMainWindow):
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self.on_barge_sensitivity_change = None  # callable: (mode: str) -> None
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
+        self._announce_overlay = None   # live "do you want to hear this?" banner
         self.get_plugins       = None   # callable: () -> list[dict], set by JarvisLive
         self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JarvisLive
         self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JarvisLive
@@ -473,6 +476,8 @@ class MainWindow(QMainWindow):
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
+        self._announce_sig.connect(self._show_announce_banner)
+        self._announce_hide_sig.connect(self._hide_announce_banner)
         self._location_consent_sig.connect(self._show_location_consent)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
@@ -3604,6 +3609,46 @@ class MainWindow(QMainWindow):
             resolve(bool(accepted))
         except Exception as e:
             self._log.append_log(f"ERR: Confirmation failed — {e}")
+
+    # ── Offer to speak: nothing is said until the user says yes ─────────────
+    def _show_announce_banner(self, title: str, detail: str):
+        """The yes/no banner behind an unprompted announcement.
+
+        The same shape as the irreversible-action gate, with different words: an
+        offer is not a warning, and styling it as one trains people to click no
+        on things that are only a question.
+        """
+        self._hide_announce_banner()
+        ov = ConfirmBanner(title, detail, parent=self.centralWidget(),
+                           header="🔔  HEAR IT?",
+                           yes_label="▸  YES, TELL ME",
+                           no_label="NOT NOW")
+        ov.answered.connect(self._on_announce_answered)
+        self._centre_overlay(ov)
+        self._announce_overlay = ov
+
+    def _hide_announce_banner(self):
+        ov = getattr(self, "_announce_overlay", None)
+        if ov is not None:
+            ov.hide()
+            ov.deleteLater()
+            self._announce_overlay = None
+
+    def _on_announce_answered(self, accepted: bool):
+        # Tear it down before delivering: the accepted answer is about to make
+        # the assistant speak, and a banner that stays up over it is a second
+        # thing to dismiss.
+        self._hide_announce_banner()
+        try:
+            from core import announce
+            # The delivery runs off the Qt thread, like core.confirm's: a
+            # routine's deliver() can start a coroutine on the session loop.
+            threading.Thread(
+                target=(announce.accept if accepted else announce.reject),
+                daemon=True,
+            ).start()
+        except Exception as e:
+            self._log.append_log(f"ERR: Announcement answer failed — {e}")
 
     def _open_plugin_manager(self):
         plugins = self.get_plugins() if self.get_plugins else []
