@@ -254,13 +254,27 @@ class IndexPlanTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _csv(self, n=90, start=19800.0, step=20.0):
+        """An hourly stooq CSV with a real trend.
+
+        Every row needs its own timestamp: a CSV with one date and no time gives
+        all 90 candles the same epoch, and the structure detector then sees a
+        market that never moved.
+        """
+        import datetime as _dt
+        base = _dt.datetime(2026, 10, 1, 0, 0)
         rows, price = [], start
         for i in range(n):
-            close = price - 2 * step if i % 6 == 5 else price + step
-            rows.append(f"2026-10-01,{price:.1f},{max(price, close):.1f},"
-                        f"{min(price, close):.1f},{close:.1f},1000")
+            if i % 6 == 5:                       # the pullback bar
+                open_, close = price, price - 2 * step
+                high, low = open_ + 0.2 * step, close - 0.3 * step
+            else:
+                open_, close = price, price + step
+                high, low = close + 0.3 * step, open_ - 0.2 * step
+            stamp = base + _dt.timedelta(hours=i)
+            rows.append(f"{stamp:%Y-%m-%d},{stamp:%H:%M},{open_:.1f},{high:.1f},"
+                        f"{low:.1f},{close:.1f},1000")
             price = close
-        return "Date,Open,High,Low,Close,Volume\n" + "\n".join(rows)
+        return "Date,Time,Open,High,Low,Close,Volume\n" + "\n".join(rows)
 
     def test_a_dax_plan_is_built_from_the_index_source_and_labelled(self):
         from trading.market_data import MarketDataError

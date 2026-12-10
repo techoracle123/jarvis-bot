@@ -85,8 +85,17 @@ def _price(candle: dict | None) -> float | None:
 
 
 def record_plan(plan: dict, *, status: str = "open") -> dict | None:
-    """Append a trade plan to the tracker. Returns the stored record."""
+    """Append a trade plan to the tracker. Returns the stored record.
+
+    A plan with no directional edge is NOT recorded. "No trade, the layers
+    disagree" is a valid answer but it is not a prediction: entry, stop and
+    target are all None, so it can never be graded, and it would sit in the
+    store as an open plan forever — inflating the open count and making the
+    hit rate look like it had outcomes it did not.
+    """
     if not isinstance(plan, dict) or not plan.get("symbol"):
+        return None
+    if not has_geometry(plan):
         return None
     with _LOCK:
         data = _read_all()
@@ -138,6 +147,14 @@ def _same_number(left, right) -> bool:
         return False
 
 
+def has_geometry(plan: dict) -> bool:
+    """True when a plan has the three numbers a verdict can be graded against."""
+    return all(isinstance(plan.get(key), (int, float))
+               and not isinstance(plan.get(key), bool)
+               and math.isfinite(float(plan.get(key)))
+               for key in ("entry", "stop", "target"))
+
+
 def has_open(plan: dict) -> bool:
     """True when an equivalent plan is already being tracked.
 
@@ -145,9 +162,9 @@ def has_open(plan: dict) -> bool:
     would be appended again on every refresh and the hit rate would be measured
     out of duplicates of one call.
     """
-    entry, stop, target = plan.get("entry"), plan.get("stop"), plan.get("target")
-    if not all(isinstance(value, (int, float)) for value in (entry, stop, target)):
+    if not has_geometry(plan):
         return False
+    entry, stop, target = plan["entry"], plan["stop"], plan["target"]
     with _LOCK:
         for record in _read_all()["plans"]:
             if record.get("status") != "open":
@@ -168,11 +185,16 @@ def record_new(plan: dict, *, status: str = "open") -> dict | None:
 
 
 def _resolve(record: dict, candles: list[dict]) -> dict:
-    """Grade one plan against the price path that followed it."""
+    """Grade one plan against the price path that followed it.
+
+    A record with no usable geometry is marked `invalid`, not left open: an open
+    plan with no levels can never be resolved, and it would sit in the store
+    forever distorting the open count and the hit rate.
+    """
     entry = record.get("entry")
     stop = record.get("stop")
     target = record.get("target")
-    if not all(isinstance(v, (int, float)) for v in (entry, stop, target)):
+    if not all(_number(v) is not None for v in (entry, stop, target)):
         return {"status": "invalid", "result": "no usable geometry"}
 
     usable = [c for c in candles if _price(c) is not None]

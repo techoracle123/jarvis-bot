@@ -217,3 +217,44 @@ class OutcomeOrderingTests(unittest.TestCase):
                   "stop": 1.01, "target": 0.95}
         verdict = tracker._resolve(record, self._bars([1.00, 1.02, 0.94]))
         self.assertEqual(verdict["result"], "stop hit", verdict)
+
+
+class NoTradeIsNotAPredictionTests(unittest.TestCase):
+    """A flat answer must not enter the tracker as an open plan."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        tracker._PATH = None
+
+    def test_a_plan_without_levels_is_not_recorded(self):
+        plan = {"symbol": "EURUSD", "bias": "neutral", "entry": None,
+                "stop": None, "target": None, "reasons": [], "warnings": []}
+        self.assertIsNone(tracker.record_plan(plan))
+        self.assertEqual(tracker.summary()["total"], 0)
+
+    def test_an_existing_open_plan_is_never_a_duplicate_of_a_flat_one(self):
+        tracker.record_plan({"symbol": "EURUSD", "bias": "bullish", "entry": 1.0,
+                             "stop": 0.99, "target": 1.05, "reasons": [], "warnings": []})
+        flat = {"symbol": "EURUSD", "bias": "neutral", "entry": None,
+                "stop": None, "target": None, "reasons": [], "warnings": []}
+        self.assertFalse(tracker.has_open(flat))
+
+    def test_nan_levels_are_not_geometry(self):
+        self.assertFalse(tracker.has_geometry({"entry": float("nan"), "stop": 1.0, "target": 2.0}))
+        self.assertFalse(tracker.has_geometry({"entry": True, "stop": 1.0, "target": 2.0}))
+
+    def test_a_stored_record_without_levels_is_marked_invalid_not_left_open(self):
+        with tracker._LOCK:
+            data = tracker._read_all()
+            data["plans"].append({"id": "old-1", "symbol": "EURUSD", "recorded_at": "x",
+                                  "status": "open", "bias": "bullish",
+                                  "entry": None, "stop": None, "target": None})
+            tracker._write_all(data)
+        tracker.update_tracked({"EURUSD": _rising()})
+        out = tracker.summary()
+        self.assertEqual(out["open"], 0)
+        self.assertEqual(out["plans"][-1]["status"], "invalid")
