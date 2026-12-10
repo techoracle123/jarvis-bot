@@ -12,6 +12,8 @@ config/whatsapp_web/
 config/trading.json
 # The prediction tracker's local history: per-machine review data.
 config/trading_predictions.json
+# Coding-agent brief cache: keyed by absolute folder path, so it is per-machine.
+config/project_briefs/
 memory/long_term.json
 memory/routines.json
 memory/*.db

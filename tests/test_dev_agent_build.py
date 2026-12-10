@@ -147,11 +147,16 @@ class DevAgentImproveTests(unittest.TestCase):
         self._old_name = dev_agent._job_name
         dev_agent._job_lock.acquire()
         dev_agent._job_name = ""
+        # The brief cache is keyed by absolute path; without this the test
+        # writes per-machine cache files into the repository.
+        self._briefs = dev_agent._BRIEF_DIR
+        dev_agent._BRIEF_DIR = Path(self.tmp.name) / "briefs"
 
     def tearDown(self):
         dev_agent._job_lock.release()
         dev_agent._job_name = self._old_name
         dev_agent.PROJECTS_DIR = self._old_dir
+        dev_agent._BRIEF_DIR = self._briefs
         self.tmp.cleanup()
 
     def test_improve_edits_a_real_file_and_leaves_a_backup(self):
