@@ -305,3 +305,34 @@ class IndexPlanTests(unittest.TestCase):
         self.assertIn("DAX", out)
         self.assertIn("stooq.com", out)
         self.assertIn("TRACKED", out)
+
+
+class SentimentDisclosureTests(unittest.TestCase):
+    """A missing sentiment layer must be declared, not left as a silence."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from trading import tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self._path = tracker._PATH
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        from trading import tracker
+        tracker._PATH = self._path
+        self.tmp.cleanup()
+
+    def test_a_plan_without_headlines_says_so(self):
+        from trading.market_data import MarketDataError
+
+        def unresolvable(symbol, timeframe, bars):
+            raise MarketDataError(f"could not resolve symbol {symbol}")
+
+        csv_text = IndexPlanTests._csv(None)
+        with mock.patch("trading.market_data.DerivPublicData.candles",
+                        side_effect=unresolvable), \
+                mock.patch("trading.feed.StooqFeed._download", return_value=csv_text):
+            out = market_plan.market_plan({"symbol": "DAX", "include_fundamentals": False})
+        self.assertIn("Sentiment (1h): not read", out)
+        self.assertIn("opt-in", out)

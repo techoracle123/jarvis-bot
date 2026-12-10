@@ -418,10 +418,19 @@ _BEAR_WORDS = ("slump", "plunge", "tumble", "sink", "fall", "drop", "weak",
 
 
 def sentiment_from_headlines(headlines, title: str = "") -> dict:
-    """Score headlines by keyword. Declared crude: no NLP, no entity linking."""
-    text = " ".join([title or ""] + [str(h or "") for h in (headlines or [])])
-    if not text.strip():
-        return {"score": None, "label": "no headlines", "hits": []}
+    """Score headlines by keyword. Declared crude: no NLP, no entity linking.
+
+    With no headlines there is nothing to score, whatever the title says. The
+    title is context for real headlines, not a substitute for them: folding it
+    in used to turn an opt-in layer that had not run into a reported "neutral"
+    sentiment, which reads as "the news is balanced" — a verdict with no
+    evidence behind it.
+    """
+    items = [str(h).strip() for h in (headlines or []) if str(h or "").strip()]
+    if not items:
+        return {"score": None, "label": "no headlines", "hits": [],
+                "method": "keyword count over supplied headlines"}
+    text = " ".join([title or ""] + items)
     lowered = text.casefold()
     bull = [w for w in _BULL_WORDS if w in lowered]
     bear = [w for w in _BEAR_WORDS if w in lowered]

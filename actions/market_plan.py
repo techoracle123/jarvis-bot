@@ -51,13 +51,22 @@ def _format_report(plan: dict, market: dict, headlines=None) -> str:
         lines.append("")
         lines.append(f"SIGNAL: {format_signal(plan)}")
         lines.append(signal_note(plan))
+    sentiment = plan.get("sentiment") or {}
     if headlines:
-        sentiment = plan.get("sentiment") or {}
         lines.append("")
         lines.append("HEADLINES CONSIDERED (keyword-scored, not read by a model):")
         for item in headlines[:5]:
             lines.append(f"  - {item}")
-        lines.append(f"Sentiment label: {sentiment.get('label')} · score {sentiment.get('score')}")
+        lines.append(f"Sentiment ({market.get('timeframe')}): {sentiment.get('label')} · "
+                     f"score {sentiment.get('score')}")
+    elif sentiment.get("label") == "no headlines":
+        # Say the layer is absent rather than leaving a silence the user could
+        # read as "no sentiment either way". It is an opt-in network read, so
+        # the default plan genuinely has none.
+        lines.append("")
+        lines.append(f"Sentiment ({market.get('timeframe')}): not read — headline sentiment is "
+                     "opt-in (include_headlines), because it is a separate network read and "
+                     "the default plan is kept fast.")
     structure = plan.get("structure") or {}
     if structure.get("reason"):
         lines.append("")

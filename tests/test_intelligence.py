@@ -394,3 +394,22 @@ class ChartSourceAttributionTests(unittest.TestCase):
         plan = ti.build_trade_plan("EURUSD", _uptrend()[:5])
         plan["source"] = "stooq.com"
         self.assertNotIn("Chart source", ti.format_plan(plan))
+
+
+class SentimentAbsenceTests(unittest.TestCase):
+    """An opt-in layer that did not run must not report a verdict."""
+
+    def test_a_title_alone_is_not_a_headline(self):
+        out = ti.sentiment_from_headlines([], title="EURUSD")
+        self.assertEqual(out["label"], "no headlines")
+        self.assertIsNone(out["score"])
+        self.assertEqual(out["hits"], [])
+
+    def test_a_plan_with_no_headlines_says_so_rather_than_neutral(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend())
+        self.assertEqual(plan["sentiment"]["label"], "no headlines")
+        self.assertEqual(plan["sentiment"]["score"], None)
+
+    def test_an_empty_headline_string_is_ignored(self):
+        out = ti.sentiment_from_headlines(["", "   "], title="EURUSD")
+        self.assertEqual(out["label"], "no headlines")
