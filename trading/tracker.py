@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -108,6 +109,18 @@ def record_plan(plan: dict, *, status: str = "open") -> dict | None:
         return dict(record)
 
 
+def canon_symbol(symbol) -> str:
+    """Compare instruments by their plain code, not the feed's prefix.
+
+    Deriv returns `frxEURUSD` for a plan that was requested as `EURUSD`, so the
+    tracker stores one form while a refresh supplies the other. Without this the
+    lookup missed, every recorded plan stayed open forever, and the hit rate was
+    silently always zero.
+    """
+    text = re.sub(r"[^A-Z0-9]", "", str(symbol or "").upper())
+    return text[3:] if text.startswith("FRX") else text
+
+
 def _same_number(left, right) -> bool:
     """Compare two price levels that were both rounded to the feed's pip size."""
     try:
@@ -130,7 +143,7 @@ def has_open(plan: dict) -> bool:
         for record in _read_all()["plans"]:
             if record.get("status") != "open":
                 continue
-            if (record.get("symbol") != plan.get("symbol")
+            if (canon_symbol(record.get("symbol")) != canon_symbol(plan.get("symbol"))
                     or record.get("bias") != plan.get("bias")):
                 continue
             if (_same_number(record.get("entry"), entry)
@@ -197,14 +210,14 @@ def update_tracked(candles_by_symbol: dict[str, list[dict]] | None = None,
     `candles_by_symbol` maps a symbol to its recent completed candles. Plans
     whose symbol is not supplied stay open — no price means no verdict.
     """
-    supplied = {k: v for k, v in (candles_by_symbol or {}).items() if v}
+    supplied = {canon_symbol(k): v for k, v in (candles_by_symbol or {}).items() if v}
     with _LOCK:
         data = _read_all()
         updated = 0
         for record in data["plans"][-limit:]:
             if record.get("status") != "open":
                 continue
-            candles = supplied.get(record.get("symbol") or "")
+            candles = supplied.get(canon_symbol(record.get("symbol")))
             verdict = _resolve(record, candles or [])
             if verdict["status"] == "open":
                 continue

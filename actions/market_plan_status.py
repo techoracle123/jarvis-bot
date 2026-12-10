@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from trading.feed import MarketFeed
 from trading.intelligence import norm_candles
-from trading.tracker import format_summary, update_tracked
+from trading.tracker import canon_symbol, format_summary, summary, update_tracked
+
+# A refresh is a handful of public requests, not a scan. Enough to grade
+# everything realistically open, few enough to stay quick.
+_MAX_REFRESH_SYMBOLS = 12
 
 
 def market_plan_status(parameters: dict, player=None, **_context) -> str:
@@ -17,6 +21,14 @@ def market_plan_status(parameters: dict, player=None, **_context) -> str:
     symbols = params.get("symbols") or params.get("symbol") or []
     if isinstance(symbols, str):
         symbols = [symbols]
+    symbols = [str(item or "").strip() for item in symbols if str(item or "").strip()]
+    if not symbols:
+        # "How did my calls do?" names no instrument. Grading only what the
+        # caller remembered to list left every other open plan ungraded, so the
+        # tracker reported a stale answer as if it were a complete one.
+        symbols = sorted({plan.get("symbol") for plan in summary()["plans"]
+                          if plan.get("status") == "open" and plan.get("symbol")})
+        symbols = symbols[:_MAX_REFRESH_SYMBOLS]
     feed = MarketFeed("deriv")
     candles = {}
     for raw in symbols:
@@ -25,7 +37,10 @@ def market_plan_status(parameters: dict, player=None, **_context) -> str:
             continue
         try:
             market = feed.history(symbol, str(params.get("timeframe") or "1h"), 300)
-            candles[symbol] = norm_candles(market.get("candles") or [])
+            # Key by the plain code: the tracker matches on that, so a plan
+            # recorded as frxEURUSD is graded from EURUSD candles.
+            candles[canon_symbol(market.get("symbol") or symbol)] = norm_candles(
+                market.get("candles") or [])
         except Exception:
             # No price, no verdict. A plan whose feed failed stays open.
             continue

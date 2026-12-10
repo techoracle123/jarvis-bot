@@ -39,6 +39,17 @@ def _parse_time(value: str) -> datetime | None:
         return None
 
 
+def _now() -> datetime:
+    """The clock the expiry checks read.
+
+    Isolated because an alert is dropped once its `expires` passes: a test that
+    hard-codes a December date is a test that fails every January. Patching this
+    makes the expiry rule testable without pretending the calendar stands still
+    in production.
+    """
+    return datetime.now(timezone.utc)
+
+
 def _fetch_feed() -> bytes:
     global _CACHE
     now = time.monotonic()
@@ -93,7 +104,7 @@ def _cap_alerts(root: ET.Element) -> list[dict]:
     """Read embedded CAP 1.2 Alert elements, when a feed includes them."""
     candidates = [node for node in root.iter() if node.tag.rsplit("}", 1)[-1].casefold() == "alert"]
     result = []
-    now = datetime.now(timezone.utc)
+    now = _now()
     for alert in candidates[:_MAX_ALERTS]:
         status = _text(alert, "status").casefold()
         msg_type = _text(alert, "msgType").casefold()

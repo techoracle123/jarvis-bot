@@ -191,3 +191,47 @@ class FundamentalLayerTests(unittest.TestCase):
         self.assertIn("bullish", out)
         self.assertIn("TRACKED", out, "a macro failure must not cost the plan its record")
         self.assertNotIn("Fundamentals (official sources", out)
+
+
+class StatusRefreshTests(unittest.TestCase):
+    """Asking how the calls did must grade them, not just count them."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from trading import tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self._path = tracker._PATH
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+        self.tracker = tracker
+
+    def tearDown(self):
+        self.tracker._PATH = self._path
+        self.tmp.cleanup()
+
+    def test_status_refreshes_every_open_plan_when_none_is_named(self):
+        self.tracker.record_plan({"symbol": "frxEURUSD", "bias": "bullish",
+                                  "entry": 1.00, "stop": 0.99, "target": 1.02})
+
+        def fake_history(symbol, timeframe, bars):
+            candles = []
+            for i in range(10):
+                close = 1.00 + i / 100.0
+                candles.append({"open": close, "high": close, "low": close, "close": close})
+            return {"symbol": "frxEURUSD", "candles": candles}
+
+        with mock.patch.object(market_plan_status, "MarketFeed") as feed:
+            feed.return_value.history.side_effect = fake_history
+            out = market_plan_status.market_plan_status({})
+        self.assertIn("PREDICTION TRACKER", out)
+        self.assertIn("1 resolved", out)
+        self.assertIn("Targets hit 1", out)
+
+    def test_status_does_not_refresh_a_symbol_with_no_open_plan(self):
+        def boom(symbol, timeframe, bars):
+            raise AssertionError(f"unexpected fetch for {symbol}")
+
+        with mock.patch.object(market_plan_status, "MarketFeed") as feed:
+            feed.return_value.history.side_effect = boom
+            out = market_plan_status.market_plan_status({})
+        self.assertIn("none have resolved", out)

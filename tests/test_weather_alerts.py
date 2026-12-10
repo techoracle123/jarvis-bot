@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from actions.weather_report import facts_for
@@ -18,10 +19,19 @@ _CAP = b'''<?xml version="1.0"?>
 </alert>'''
 
 
+# The fixture alert is live between 10:00 on 8 December and 10:00 on 9 December.
+_NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
+
+
 class WeatherAlertTests(unittest.TestCase):
     def setUp(self):
         with weather_alerts._CACHE_LOCK:
             weather_alerts._CACHE = None
+        # An alert whose `expires` has passed is correctly dropped, so these
+        # tests must not depend on which day they happen to run on.
+        clock = patch("core.weather_alerts._now", return_value=_NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def test_non_nigerian_country_is_explicitly_unsupported(self):
         result = weather_alerts.get_weather_alerts("GH", "Accra")
@@ -39,6 +49,15 @@ class WeatherAlertTests(unittest.TestCase):
         result = weather_alerts.get_weather_alerts("NG", "Lagos", "Lagos State")
         self.assertEqual(result["status"], "no_matching_alerts")
         self.assertIn("not proof", result["message"])
+
+    @patch("core.weather_alerts._now",
+           return_value=datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc))
+    @patch("core.weather_alerts._fetch_feed", return_value=_CAP)
+    def test_an_expired_alert_is_dropped_rather_than_reported(self, _fetch, _now):
+        """The expiry rule must still hold once the fixture's date has passed."""
+        result = weather_alerts.get_weather_alerts("NG", "Asaba", "Delta State")
+        self.assertEqual(result["status"], "none_listed")
+        self.assertIn("not a guarantee", result["message"])
 
     @patch("core.weather_alerts._fetch_feed", return_value=b"<rss><channel><item><title>Flood advisory</title><link>https://cap-sources.s3.amazonaws.com/advisory.xml</link><description>Delta State</description></item></channel></rss>")
     @patch("core.weather_alerts._linked_cap", return_value=[])
