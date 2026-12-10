@@ -6,6 +6,8 @@ Trading Mode is a read-only research and monitoring cockpit. It uses public Deri
 
 - “Switch to trading mode” starts a catalogue scan and refreshes every 15 minutes by default (5–60 minutes configurable).
 - “Stop trading mode” requests a stop after the current bounded public-data request.
+- “What do you think happens next on EURUSD?” / “Give me a plan for EURUSD, 4-hour candles.” produces a directional plan with entry, stop, target, reward/risk and the reasons.
+- “How many of your market calls were right?” reports the prediction tracker. “Clear the prediction history” deletes it.
 - “Backtest a 20/50 SMA crossover long-only on EURUSD, one-hour candles, last 300 bars.”
 - “Paper monitor a 14-period RSI reversal on Volatility 75, both directions.”
 - “What does maximum drawdown mean?” uses the quant glossary.
@@ -22,6 +24,10 @@ Trading Mode is a read-only research and monitoring cockpit. It uses public Deri
 - Optional Forex macro context: `include_macro=true` adds official calendar/news context separately from the strategy rules.
 - Research card: exact candle sample, SHA-256, strategy inputs, result, assumptions, and diagnostics saved under `memory/trading/research_cards/`.
 - Paper shadow: one selected instrument/strategy, forward-only simulated closes saved under `memory/trading/paper_sessions/`; it never places a real order.
+- Institutional plan: ICT structure (swings, break of structure, change of character), SMC concepts (order blocks, fair value gaps, liquidity pools, premium/discount against the range equilibrium), EMA20/50/200, RSI, MACD, a candle-based order-flow proxy, and optional headline keywords. Each layer can disagree; conviction is how many agree. A flat market is reported as “no trade”, not forced into a direction. Levels are rounded to the feed's own `pip_size`.
+- Prediction tracker: every plan is written to `config/trading_predictions.json` (gitignored) and later graded against real price — targets hit, stops hit, still open, hit rate, net result in risk units. No hit rate is quoted when nothing has resolved, and a plan whose feed fails stays open rather than being guessed.
+- TradingView alternative: `market_view` reads TradingView's public technical screen for the major FX pairs. It is a screen of indicators, not a forecast. If the `tradingview-ta` package or the network is unavailable, the tool says so rather than substituting another feed silently. Historical candles for plans still come from Deriv, because TradingView's public endpoints do not expose account-free history.
+- Plan chart: one price pane, one thin volume strip (omitted when the feed has no volume), three labelled trade levels, and at most four labelled structure levels.
 
 ## Interpretation limits
 
