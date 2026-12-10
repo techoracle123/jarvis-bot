@@ -235,3 +235,45 @@ class StatusRefreshTests(unittest.TestCase):
             feed.return_value.history.side_effect = boom
             out = market_plan_status.market_plan_status({})
         self.assertIn("none have resolved", out)
+
+
+class IndexPlanTests(unittest.TestCase):
+    """The DAX: no Deriv listing, and TradingView will not serve indices."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from trading import tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self._path = tracker._PATH
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        from trading import tracker
+        tracker._PATH = self._path
+        self.tmp.cleanup()
+
+    def _csv(self, n=90, start=19800.0, step=20.0):
+        rows, price = [], start
+        for i in range(n):
+            close = price - 2 * step if i % 6 == 5 else price + step
+            rows.append(f"2026-10-01,{price:.1f},{max(price, close):.1f},"
+                        f"{min(price, close):.1f},{close:.1f},1000")
+            price = close
+        return "Date,Open,High,Low,Close,Volume\n" + "\n".join(rows)
+
+    def test_a_dax_plan_is_built_from_the_index_source_and_labelled(self):
+        from trading.market_data import MarketDataError
+
+        def unresolvable(symbol, timeframe, bars):
+            raise MarketDataError(f"could not resolve symbol {symbol}")
+
+        # market_plan builds its own feed, so the fallback is exercised by
+        # breaking the Deriv client it delegates to.
+        with mock.patch("trading.market_data.DerivPublicData.candles",
+                        side_effect=unresolvable), \
+                mock.patch("trading.feed.StooqFeed._download", return_value=self._csv()):
+            out = market_plan.market_plan({"symbol": "DAX", "include_fundamentals": False})
+        self.assertIn("DAX", out)
+        self.assertIn("stooq.com", out)
+        self.assertIn("TRACKED", out)

@@ -340,3 +340,35 @@ class FundamentalEventRiskTests(unittest.TestCase):
     def test_a_plan_without_fundamentals_still_formats(self):
         text = ti.format_plan(ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5))
         self.assertNotIn("Fundamentals (official sources", text)
+
+
+class PrecisionTests(unittest.TestCase):
+    """An index quoted to five decimals is noise, not precision."""
+
+    def _index_trend(self, n=90, start=19800.0, step=20.0):
+        rows, price = [], start
+        for i in range(n):
+            if i % 6 == 5:
+                open_ = price
+                close = price - 2 * step
+                high = open_ + 0.2 * step
+                low = close - 0.3 * step
+            else:
+                open_ = price
+                close = price + step
+                high = close + 0.3 * step
+                low = open_ - 0.2 * step
+            rows.append({"time": _TS + i * 86400, "open": open_,
+                         "high": high, "low": low, "close": close, "volume": 1000})
+            price = close
+        return rows
+
+    def test_an_index_without_a_pip_size_is_quoted_to_two_decimals(self):
+        plan = ti.build_trade_plan("DAX", self._index_trend())
+        self.assertEqual(plan["bias"], "bullish")
+        self.assertEqual(plan["entry"], round(plan["entry"], 2))
+        self.assertEqual(plan["target"], round(plan["target"], 2))
+
+    def test_a_fx_pair_without_a_pip_size_keeps_five(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend())
+        self.assertEqual(plan["entry"], round(plan["entry"], 5))

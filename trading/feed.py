@@ -85,20 +85,34 @@ class TradingViewFeed:
             ) from exc
         return tradingview_ta
 
-    def analyse(self, symbol: str) -> dict[str, Any]:
-        """Technical summary for one symbol from TradingView's public endpoint."""
+    def analyse(self, symbol: str, *, screener: str = "", exchange: str = "") -> dict[str, Any]:
+        """Technical summary for one symbol from TradingView's public endpoint.
+
+        `screener`/`exchange` exist because the built-in table only lists the
+        major FX pairs. TradingView's scanner serves stocks and crypto under
+        other screeners, so a caller that knows the right screener can ask for
+        them rather than being limited to this list. Nothing is guessed: an
+        unrecognised symbol with no screener is refused, not approximated.
+        """
         clean = str(symbol or "").upper().replace("/", "").replace(" ", "")
-        if clean not in _TV_SYMBOLS:
-            raise FeedError(
-                f"TradingView feed covers these pairs only: {', '.join(sorted(_TV_SYMBOLS))}. "
-                "Use the Deriv feed for other instruments."
-            )
-        exchange, tv_symbol = _TV_SYMBOLS[clean]
+        if clean in _TV_SYMBOLS:
+            exchange, tv_symbol = _TV_SYMBOLS[clean]
+        else:
+            exchange = str(exchange or "").strip().upper()
+            tv_symbol = clean
+            if not exchange:
+                raise FeedError(
+                    f"TradingView feed covers these pairs only: {', '.join(sorted(_TV_SYMBOLS))}. "
+                    "Indices are not served by TradingView's public scanner at all "
+                    "(tradingview-ta documents this); for anything else, name the "
+                    "screener and exchange explicitly."
+                )
         ta = self._import()
         interval_name = next((key for key, value in _TV_INTERVALS.items()
                               if value == self.interval), "1h")
+        screener = str(screener or "").strip().casefold() or "forex"
         try:
-            handler = ta.TA_Handler(screener="forex", exchange=exchange,
+            handler = ta.TA_Handler(screener=screener, exchange=exchange,
                                     symbol=tv_symbol, interval=interval_name,
                                     timeout=20)
             summary = _safe_call(handler.get_analysis)
@@ -141,6 +155,166 @@ class TradingViewFeed:
             "volume": _as_float(indicators.get("volume")),
             "as_of": datetime.now(UTC).isoformat(timespec="seconds"),
         }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# stooq — a third source, for instruments the other two do not carry at all
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Index aliases. stooq's own tickers for these are the `^xxx` symbols; the table
+# is small on purpose and every entry is marked as UNVERIFIED against the live
+# site — this sandbox cannot reach stooq.com, so nothing here was confirmed by
+# a real response. A wrong alias fails loudly (empty CSV) rather than silently
+# returning another instrument's price; pass the raw stooq symbol if one of
+# these turns out to be wrong.
+_STOOQ_INDICES = {
+    "DAX": "^dax", "DAX40": "^dax", "GER30": "^dax", "DE30": "^dax", "GDAXI": "^dax",
+    "US30": "^dji", "DJI30": "^dji", "DJIA": "^dji",
+    "NAS100": "^ndq", "NASDAQ100": "^ndq", "USTEC": "^ndq",
+    "SPX": "^spx", "SP500": "^spx", "SPX500": "^spx",
+    "FTSE": "^ukx", "FTSE100": "^ukx",
+    "NIKKEI": "^nkx", "NIKKEI225": "^nkx",
+    "CAC": "^cac", "CAC40": "^cac",
+    "HSI": "^hsi",
+}
+
+# stooq's interval codes. Intraday is minutes; anything coarser is a letter.
+_STOOQ_INTERVALS = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "1h": "60",
+                    "1d": "d", "1w": "w", "1mo": "m"}
+
+
+class StooqFeed:
+    """Daily and intraday CSV from stooq.com, for symbols Deriv has no listing for.
+
+    Why this exists: the DAX is what the user's trading channel trades, and
+    neither of the other two sources can serve it — Deriv's catalogue is Forex
+    plus synthetic indices, and TradingView's public scanner does not serve
+    indices at all. stooq publishes the same EOD/intraday data with no key.
+
+    Every method raises `FeedError` with a message safe to show the user; a
+    failure here is a missing chart, never invented numbers.
+    """
+
+    name = "stooq"
+    supports_history = True
+
+    def __init__(self, timeout: float = 20.0):
+        self.timeout = timeout
+        self._last_source = self.name
+
+    def _symbol(self, requested: str) -> tuple[str, str]:
+        """Return (stooq_symbol, display_name)."""
+        clean = str(requested or "").upper().replace("/", "").replace(" ", "")
+        if not clean:
+            raise FeedError("No instrument was named.")
+        if clean in _STOOQ_INDICES:
+            return _STOOQ_INDICES[clean], clean
+        if clean.startswith("^"):
+            return clean.casefold(), clean
+        # Anything else is assumed to be a stooq ticker already, lowercased —
+        # `eurusd`, `xauusd`, `^spx`. Guessing is limited to the case, because
+        # stooq's tickers are case-insensitive.
+        return clean.casefold(), clean
+
+    def _interval(self, timeframe: str) -> str:
+        key = str(timeframe or "1d").strip().lower()
+        if key not in _STOOQ_INTERVALS:
+            raise FeedError(
+                f"stooq cannot serve the {timeframe!r} timeframe. "
+                f"It can serve: {', '.join(sorted(_STOOQ_INTERVALS))}."
+            )
+        return _STOOQ_INTERVALS[key]
+
+    def _download(self, stooq_symbol: str, interval: str) -> str:
+        import urllib.parse
+        import urllib.request
+
+        query = urllib.parse.urlencode({"s": stooq_symbol, "i": interval})
+        url = f"https://stooq.com/q/d/l/?{query}"
+        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return response.read(2_000_000).decode("utf-8", "replace")
+        except Exception as exc:
+            raise FeedError(f"stooq could not be read ({type(exc).__name__})") from exc
+
+    @staticmethod
+    def _parse(csv_text: str) -> list[dict]:
+        rows = [line.strip() for line in str(csv_text or "").splitlines() if line.strip()]
+        if len(rows) < 2:
+            raise FeedError("stooq returned no rows for this symbol.")
+        header = [cell.strip().casefold() for cell in rows[0].split(",")]
+        try:
+            i_date = header.index("date")
+            i_open = header.index("open")
+            i_high = header.index("high")
+            i_low = header.index("low")
+            i_close = header.index("close")
+        except ValueError:
+            raise FeedError(f"stooq returned an unexpected header: {rows[0][:120]}")
+        i_time = header.index("time") if "time" in header else -1
+        i_volume = header.index("volume") if "volume" in header else -1
+
+        candles = []
+        for line in rows[1:]:
+            cells = line.split(",")
+            if len(cells) <= max(i_date, i_open, i_high, i_low, i_close):
+                continue
+            try:
+                open_ = float(cells[i_open]); high = float(cells[i_high])
+                low = float(cells[i_low]); close = float(cells[i_close])
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(v) for v in (open_, high, low, close)):
+                continue
+            if high < low:
+                continue
+            # stooq gives local market time without a zone; label it as the
+            # feed's own clock rather than pretending it is UTC.
+            day = cells[i_date].strip().replace(".", "-").replace("/", "-")
+            stamp = f"{day}T{cells[i_time].strip()}" if i_time >= 0 and cells[i_time].strip() \
+                else f"{day}T00:00"
+            try:
+                moment = datetime.fromisoformat(stamp)
+            except ValueError:
+                continue
+            candles.append({
+                "time": int(moment.timestamp()),
+                "epoch": int(moment.timestamp()),
+                "open": open_, "high": high, "low": low, "close": close,
+                "volume": float(cells[i_volume]) if i_volume >= 0 else 0.0,
+            })
+        if not candles:
+            raise FeedError("stooq returned rows but none of them were usable candles.")
+        candles.sort(key=lambda c: c["time"])
+        return candles
+
+    def history(self, symbol: str, timeframe: str = "1d", bars: int = 200) -> dict:
+        stooq_symbol, display = self._symbol(symbol)
+        interval = self._interval(timeframe)
+        candles = self._parse(self._download(stooq_symbol, interval))
+        candles = candles[-max(1, int(bars)):]
+        granularity = int(_TV_INTERVALS.get(str(timeframe).casefold(), 0) or 0) * 60
+        if interval in {"d", "w", "m"}:
+            granularity = {"d": 86400, "w": 604800, "m": 2_592_000}[interval]
+        return {
+            "symbol": display,
+            "display_name": display,
+            "timeframe": str(timeframe).casefold(),
+            "granularity": granularity,
+            "candles": candles,
+            "source": self.name,
+            "quote": {},
+            "received_epoch": datetime.now(UTC).timestamp(),
+        }
+
+    def quote(self, symbol: str) -> FeedQuote:
+        market = self.history(symbol, "1d", 5)
+        candles = market.get("candles") or []
+        if not candles:
+            raise FeedError(f"stooq returned no close price for {symbol}.")
+        return FeedQuote(market["symbol"], candles[-1]["close"], self.name,
+                         datetime.fromtimestamp(candles[-1]["time"], UTC).isoformat(timespec="seconds"))
 
 
 def _as_float(value) -> float | None:
@@ -204,6 +378,8 @@ class MarketFeed:
         self.preferred = "tradingview" if str(preferred).casefold().startswith("trad") else "deriv"
         self._deriv: DerivPublicData | None = None
         self._tv: TradingViewFeed | None = None
+        self._stooq: StooqFeed | None = None
+        self._history_source = "Deriv public feed"
 
     def _deriv_feed(self) -> DerivPublicData:
         if self._deriv is None:
@@ -218,18 +394,38 @@ class MarketFeed:
     def source_name(self) -> str:
         return "TradingView" if self.preferred == "tradingview" else "Deriv public feed"
 
-    def history(self, symbol: str, timeframe: str = "1h", bars: int = 200) -> dict:
-        """Completed candles. Only Deriv provides history.
+    def _stooq_feed(self) -> StooqFeed:
+        if self._stooq is None:
+            self._stooq = StooqFeed()
+        return self._stooq
 
-        This does NOT silently serve Deriv candles under a TradingView label.
-        `source_name()` describes the quote source; callers that label the data
-        must use `history_source_name()`, which is always Deriv.
+    def history(self, symbol: str, timeframe: str = "1h", bars: int = 200) -> dict:
+        """Completed candles, from Deriv, or from stooq when Deriv has no listing.
+
+        This does NOT silently serve one feed's candles under another's label:
+        the source that actually answered is recorded, and callers must label the
+        data with `history_source_name()`.
         """
-        return self._deriv_feed().candles(symbol, timeframe, bars)
+        try:
+            market = self._deriv_feed().candles(symbol, timeframe, bars)
+            self._history_source = "Deriv public feed"
+            return market
+        except Exception as deriv_exc:
+            # Only a genuine "no such instrument" falls through. A dead network
+            # or a broken feed is Deriv's problem to report, not a reason to
+            # quietly substitute a different vendor's numbers.
+            message = str(deriv_exc).lower()
+            if not any(key in message for key in ("matches multiple", "no such", "not recognized",
+                                                  "not recognised", "unknown symbol", "could not resolve",
+                                                  "please name", "no instrument")):
+                raise
+            market = self._stooq_feed().history(symbol, timeframe, bars)
+            self._history_source = "stooq.com"
+            return market
 
     def history_source_name(self) -> str:
         """The source the candles actually came from, for labelling a report."""
-        return "Deriv public feed"
+        return self._history_source
 
     def quote(self, symbol: str) -> FeedQuote:
         clean = str(symbol or "").upper()
@@ -246,10 +442,10 @@ class MarketFeed:
             raise FeedError(f"Deriv returned no quote for {clean}.")
         return FeedQuote(market.get("symbol", clean), last, "Deriv public feed", "")
 
-    def analysis(self, symbol: str) -> dict:
+    def analysis(self, symbol: str, *, screener: str = "", exchange: str = "") -> dict:
         """TradingView technical summary, or a Deriv quote when unavailable."""
         try:
-            return self._tv_feed().analyse(symbol)
+            return self._tv_feed().analyse(symbol, screener=screener, exchange=exchange)
         except FeedError as exc:
             try:
                 quote = self.quote(symbol)
@@ -262,7 +458,7 @@ class MarketFeed:
 
 def available_sources() -> list[str]:
     """Sources that can actually be used right now, checked without raising."""
-    sources = ["Deriv public feed"]
+    sources = ["Deriv public feed", "stooq.com (no key; DAX and other indices)"]
     try:
         TradingViewFeed()._import()
         sources.append("TradingView")
@@ -281,7 +477,8 @@ def describe_sources() -> str:
         deriv_state = f"unreachable ({type(exc).__name__})"
     try:
         TradingViewFeed()._import()
-        tv_state = "installed"
+        tv_state = "installed (major FX pairs only — indices are not served)"
     except FeedError as exc:
         tv_state = f"unavailable ({str(exc)[:80]})"
-    return f"Market feeds: Deriv public feed {deriv_state}; TradingView {tv_state}."
+    return (f"Market feeds: Deriv public feed {deriv_state}; TradingView {tv_state}; "
+            "stooq.com configured for the DAX and other indices Deriv does not list.")

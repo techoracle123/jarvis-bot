@@ -687,10 +687,14 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
     digits = 5
     try:
         pip = int(plan_pip_size or 0)
-        if pip:
-            digits = max(2, pip)
     except (TypeError, ValueError):
-        digits = 5
+        pip = 0
+    if pip:
+        digits = max(2, pip)
+    elif abs(last) >= 100:
+        # No pip_size from the feed (stooq serves no such field). An index near
+        # 20,000 quoted to five decimals is noise, not precision.
+        digits = 2
     result["entry"] = round(entry, digits)
     result["stop"] = round(stop, digits)
     # Geometry is computed from the ROUNDED levels, so the headline target, the

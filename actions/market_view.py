@@ -14,7 +14,11 @@ def market_view(parameters: dict, player=None, **_context) -> str:
     symbol = "".join(str(params.get("symbol") or "").upper().split()).replace("/", "")
     if not symbol:
         return outcome.ask("market_view", "which currency pair to screen")
-    analysis = MarketFeed("tradingview").analysis(symbol)
+    analysis = MarketFeed("tradingview").analysis(
+        symbol,
+        screener=str(params.get("screener") or ""),
+        exchange=str(params.get("exchange") or ""),
+    )
     text = format_analysis(analysis)
     if player and not analysis.get("error"):
         try:
@@ -33,11 +37,19 @@ TOOL = {
         "Use when the user asks for TradingView, a technical screen, or a second opinion on a pair. Returns "
         "TradingView's public recommendation and an indicator snapshot for the major FX pairs. It is a screen "
         "of indicators, not a forecast, and it places no orders. If TradingView is unavailable or the pair is "
-        "not covered, say so plainly rather than substituting another feed silently."
+        "not covered, say so plainly rather than substituting another feed silently. TradingView's public "
+        "scanner does not serve indices at all, so the DAX cannot be read this way — say that, and use "
+        "market_plan for the DAX instead."
     ),
     "parameters": {
         "type": "OBJECT",
-        "properties": {"symbol": {"type": "STRING", "description": "Currency pair, e.g. EURUSD. Required."}},
+        "properties": {
+            "symbol": {"type": "STRING", "description": "Currency pair, e.g. EURUSD. Required."},
+            "screener": {"type": "STRING",
+                         "description": "Optional TradingView screener, for anything outside the major FX pairs. Indices are not served at all."},
+            "exchange": {"type": "STRING",
+                         "description": "Optional TradingView exchange, e.g. NASDAQ. Needed whenever a screener is given."},
+        },
         "required": ["symbol"],
     },
     "handler": market_view,
