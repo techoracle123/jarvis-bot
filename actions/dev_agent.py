@@ -3,6 +3,7 @@ import sys
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import threading
 import time
@@ -109,15 +110,41 @@ def _classify_error(output: str) -> str:
     )):
         return "runtime_error"
 
+    # A silent non-zero exit: the process said nothing and still failed.
+    match = _EXIT_CODE.search(output)
+    if match:
+        try:
+            if int(match.group(1)) != 0:
+                return "runtime_error"
+        except ValueError:
+            pass
+
     return "none"
 
 
+_EXIT_CODE = re.compile(r"exit code:\s*(-?\d+)", re.IGNORECASE)
+
+
 def _has_error(output: str, run_command: str) -> bool:
-    
+
     low = output.lower()
 
     if "timed out" in low:
         return False
+
+    # A non-zero exit status is an error even when the program printed nothing.
+    # Without this, `sys.exit(1)` — or any silent failure — was reported as
+    # "project is working".
+    match = _EXIT_CODE.search(output)
+    if match:
+        try:
+            return int(match.group(1)) != 0
+        except ValueError:
+            pass
+
+    if "command not found" in low:
+        # A missing interpreter is a failure to run, not a working project.
+        return True
 
     if not output.strip():
         return False
@@ -335,8 +362,17 @@ def _open_vscode(project_dir: Path) -> bool:
 def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
     print(f"[DevAgent] 🚀 Running: {run_command}")
     try:
-        parts = run_command.split()
-        if parts[0].lower() == "python":
+        # `split()` kept the quotes around an argument, so a planner that
+        # emitted `python main.py --name "Ada Lovelace"` passed a filename with
+        # literal quote characters in it and the run failed for the wrong reason.
+        try:
+            parts = shlex.split(run_command)
+        except ValueError:
+            parts = run_command.split()
+        # Run the project with the interpreter that is running the assistant.
+        # Honouring a bare `python3` / `py` from the planner is what makes the
+        # build work on Windows, where `python3` usually does not exist.
+        if parts and parts[0].lower() in {"python", "python3", "py"}:
             parts[0] = sys.executable
 
         result = subprocess.run(
@@ -355,6 +391,9 @@ def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
             combined_parts.append(f"STDOUT:\n{stdout}")
         if stderr:
             combined_parts.append(f"STDERR:\n{stderr}")
+        # The exit status travels with the output: a silent `sys.exit(1)` is an
+        # error, and without this line it looked exactly like success.
+        combined_parts.append(f"Exit code: {result.returncode}")
 
         return "\n\n".join(combined_parts) if combined_parts else "Ran with no output."
 
