@@ -66,6 +66,15 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _number(value) -> float | None:
+    """A finite float, or None. NaN and infinity are not prices."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _price(candle: dict | None) -> float | None:
     if not candle:
         return None
@@ -172,17 +181,35 @@ def _resolve(record: dict, candles: list[dict]) -> dict:
 
     bias = record.get("bias")
     prices = [_price(c) for c in usable]
+    # Whichever level price reached FIRST decides the outcome. Checking
+    # `any(target)` before `any(stop)` graded a path that stopped out early and
+    # later rallied to the target as a win, because both conditions were true —
+    # which inflates the hit rate of every plan and makes the tracker's only
+    # honest number a lie. Real execution is sequential.
+    #
+    # Within one bar the high/low are used when the feed supplies them: a candle
+    # can trade through the stop and close back above the target, and the stop
+    # is the level actually filled. Where only a close exists, the close is the
+    # whole truth available.
     outcome = None
-    if bias == "bullish":
-        if any(p >= target for p in prices):
+    for candle in usable:
+        price = _price(candle)
+        high = _number(candle.get("high"))
+        low = _number(candle.get("low"))
+        if bias == "bullish":
+            touched_stop = (low if low is not None else price) <= stop
+            touched_target = (high if high is not None else price) >= target
+        elif bias == "bearish":
+            touched_stop = (high if high is not None else price) >= stop
+            touched_target = (low if low is not None else price) <= target
+        else:
+            break
+        if touched_stop:
+            outcome = "stop hit"      # conservative: the stop filled first
+            break
+        if touched_target:
             outcome = "target hit"
-        elif any(p <= stop for p in prices):
-            outcome = "stop hit"
-    elif bias == "bearish":
-        if any(p <= target for p in prices):
-            outcome = "target hit"
-        elif any(p >= stop for p in prices):
-            outcome = "stop hit"
+            break
 
     if outcome is None:
         return {"status": "open", "result": None}

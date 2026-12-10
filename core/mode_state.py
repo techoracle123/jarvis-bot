@@ -74,11 +74,15 @@ def _teaching_text(enabled: bool, assistant_name: str) -> str:
 
 
 def _reply_guidance() -> str:
-    """Imported lazily so this module stays importable without the assistant."""
+    """Imported lazily so this module stays importable without the assistant.
+
+    `core.teaching` imports nothing but `re`, and `teaching_reply_guidance()`
+    is a constant string, so the only realistic failure is the import itself.
+    """
     try:
         from core.teaching import teaching_reply_guidance
         return teaching_reply_guidance()
-    except Exception:
+    except ImportError:
         return "answer plainly and briefly."
 
 

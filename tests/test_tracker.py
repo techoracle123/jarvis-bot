@@ -7,16 +7,23 @@ import unittest
 from trading import tracker
 
 
+# Bar ranges are ±0.003, not ±0.02. `_resolve` grades a stop from the bar's LOW
+# and a target from its HIGH, so a ±0.02 range around a 1.00 open puts the first
+# bar's low through a 0.99 stop and the plan is honestly a loss before it has
+# gone anywhere. These fixtures describe a path that actually reaches its target.
+_RANGE = 0.003
+
+
 def _rising(start=1.00, step=0.01, n=40):
     return [{"time": 1_700_000_000 + i, "open": start + i * step,
-             "high": start + i * step + 0.02, "low": start + i * step - 0.02,
+             "high": start + i * step + _RANGE, "low": start + i * step - _RANGE,
              "close": start + (i + 1) * step, "volume": 10} for i in range(n)]
 
 
 def _falling(start=1.00, step=0.01, n=40):
     """Closes begin at `start` and fall 0.01 per bar."""
     return [{"time": 1_700_000_000 + i, "open": start - i * step,
-             "high": start - i * step + 0.02, "low": start - i * step - 0.02,
+             "high": start - i * step + _RANGE, "low": start - i * step - _RANGE,
              "close": start - (i + 1) * step, "volume": 10} for i in range(n)]
 
 
@@ -83,7 +90,9 @@ class TrackerTests(unittest.TestCase):
         plan = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.0,
                 "stop": 0.99, "target": 1.5, "risk_reward": 2.0, "reasons": [], "warnings": []}
         tracker.record_plan(plan)
-        flat = [{"time": i, "open": 1.0, "high": 1.01, "low": 0.99, "close": 1.0} for i in range(30)]
+        # A genuinely flat path: its low never reaches the 0.99 stop.
+        flat = [{"time": i, "open": 1.0, "high": 1.005, "low": 0.995, "close": 1.0}
+                for i in range(30)]
         tracker.update_tracked({"EURUSD": flat})
         self.assertEqual(tracker.summary()["open"], 1)
 
@@ -163,3 +172,48 @@ class DuplicatePreventionTests(unittest.TestCase):
         broken = self._plan()
         broken["target"] = None
         self.assertFalse(tracker.has_open(broken))
+
+
+class OutcomeOrderingTests(unittest.TestCase):
+    """A plan that stops out and later rallies is a LOSS, not a win."""
+
+    def _bars(self, closes):
+        start = 1_700_000_000
+        return [{"time": start + i * 3600, "open": c, "high": c, "low": c,
+                 "close": c, "volume": 1} for i, c in enumerate(closes)]
+
+    def test_a_stop_hit_before_a_later_target_is_graded_as_a_stop(self):
+        record = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.00,
+                  "stop": 0.99, "target": 1.05}
+        candles = self._bars([1.00, 0.985, 0.99, 1.01, 1.06])
+        verdict = tracker._resolve(record, candles)
+        self.assertEqual(verdict["result"], "stop hit", verdict)
+
+    def test_a_target_hit_before_a_later_stop_is_graded_as_a_target(self):
+        record = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.00,
+                  "stop": 0.99, "target": 1.05}
+        candles = self._bars([1.00, 1.06, 1.07, 0.98])
+        verdict = tracker._resolve(record, candles)
+        self.assertEqual(verdict["result"], "target hit", verdict)
+
+    def test_a_bar_that_trades_through_both_levels_is_a_stop(self):
+        """A gap through the stop and a close back at the target is a loss."""
+        record = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.00,
+                  "stop": 0.99, "target": 1.05}
+        bars = [{"time": 1_700_000_000, "open": 1.00, "high": 1.10,
+                 "low": 0.98, "close": 1.05, "volume": 1}]
+        verdict = tracker._resolve(record, bars)
+        self.assertEqual(verdict["result"], "stop hit", verdict)
+
+    def test_a_candle_without_high_low_still_grades_on_its_close(self):
+        record = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.00,
+                  "stop": 0.99, "target": 1.05}
+        bars = [{"time": 1_700_000_000, "close": 1.06}]
+        verdict = tracker._resolve(record, bars)
+        self.assertEqual(verdict["result"], "target hit", verdict)
+
+    def test_a_bearish_plan_stops_out_when_price_rallies_through_the_stop(self):
+        record = {"symbol": "EURUSD", "bias": "bearish", "entry": 1.00,
+                  "stop": 1.01, "target": 0.95}
+        verdict = tracker._resolve(record, self._bars([1.00, 1.02, 0.94]))
+        self.assertEqual(verdict["result"], "stop hit", verdict)
