@@ -258,6 +258,11 @@ Code for {file_path}:"""
     try:
         response = model.generate_content(prompt)
         code = _strip_fences(response.text)
+        # An empty answer used to be written as a 0-byte file and then counted
+        # as a success — the project "built" with nothing in it. A file with no
+        # code in it is a failure to write, not a file.
+        if not code.strip():
+            raise ValueError(f"the model returned no code for {file_path}")
 
         full_path = project_dir / file_path
         full_path.parent.mkdir(parents=True, exist_ok=True)
