@@ -112,3 +112,54 @@ class TrackerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DuplicatePreventionTests(unittest.TestCase):
+    """A refresh must not append the same call again."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        tracker._PATH = None
+
+    def _plan(self, target=1.10):
+        return {"symbol": "EURUSD", "bias": "bullish", "conviction": "moderate",
+                "score": 5, "entry": 1.05, "stop": 1.03, "target": target,
+                "risk_reward": 2.0, "reasons": [], "warnings": []}
+
+    def test_an_identical_open_plan_is_recognised(self):
+        tracker.record_plan(self._plan())
+        self.assertTrue(tracker.has_open(self._plan()))
+
+    def test_a_different_target_is_a_different_call(self):
+        tracker.record_plan(self._plan(target=1.10))
+        self.assertFalse(tracker.has_open(self._plan(target=1.20)))
+
+    def test_the_other_direction_is_a_different_call(self):
+        tracker.record_plan(self._plan())
+        other = self._plan()
+        other["bias"] = "bearish"
+        self.assertFalse(tracker.has_open(other))
+
+    def test_a_resolved_plan_does_not_block_a_new_one(self):
+        tracker.record_plan(self._plan())
+        data = tracker._read_all()
+        data["plans"][0]["status"] = "resolved"
+        tracker._write_all(data)
+        self.assertFalse(tracker.has_open(self._plan()))
+
+    def test_record_new_appends_once(self):
+        first = tracker.record_new(self._plan())
+        second = tracker.record_new(self._plan())
+        self.assertIsNotNone(first)
+        self.assertIsNone(second, "the duplicate was recorded anyway")
+        self.assertEqual(len(tracker.summary()["plans"]), 1)
+
+    def test_a_plan_without_geometry_is_never_a_duplicate(self):
+        tracker.record_plan(self._plan())
+        broken = self._plan()
+        broken["target"] = None
+        self.assertFalse(tracker.has_open(broken))

@@ -21,6 +21,7 @@ sends data anywhere; the file is only ever written by the local assistant.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from datetime import UTC, datetime
@@ -105,6 +106,43 @@ def record_plan(plan: dict, *, status: str = "open") -> dict | None:
         data["plans"].append(record)
         _write_all(data)
         return dict(record)
+
+
+def _same_number(left, right) -> bool:
+    """Compare two price levels that were both rounded to the feed's pip size."""
+    try:
+        return math.isclose(float(left), float(right), rel_tol=1e-6, abs_tol=1e-9)
+    except (TypeError, ValueError):
+        return False
+
+
+def has_open(plan: dict) -> bool:
+    """True when an equivalent plan is already being tracked.
+
+    A scan refreshes every few minutes. Without this, the same directional read
+    would be appended again on every refresh and the hit rate would be measured
+    out of duplicates of one call.
+    """
+    entry, stop, target = plan.get("entry"), plan.get("stop"), plan.get("target")
+    if not all(isinstance(value, (int, float)) for value in (entry, stop, target)):
+        return False
+    with _LOCK:
+        for record in _read_all()["plans"]:
+            if record.get("status") != "open":
+                continue
+            if (record.get("symbol") != plan.get("symbol")
+                    or record.get("bias") != plan.get("bias")):
+                continue
+            if (_same_number(record.get("entry"), entry)
+                    and _same_number(record.get("stop"), stop)
+                    and _same_number(record.get("target"), target)):
+                return True
+    return False
+
+
+def record_new(plan: dict, *, status: str = "open") -> dict | None:
+    """Record a plan only if the tracker is not already holding it open."""
+    return None if has_open(plan) else record_plan(plan, status=status)
 
 
 def _resolve(record: dict, candles: list[dict]) -> dict:

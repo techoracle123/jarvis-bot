@@ -118,3 +118,59 @@ class QuantModeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanRecordingTests(unittest.TestCase):
+    """A scan that is not recorded cannot be checked later."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from trading import tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self._path = tracker._PATH
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+        self.tracker = tracker
+
+    def tearDown(self):
+        self.tracker._PATH = self._path
+        self.tmp.cleanup()
+
+    def _results(self):
+        candles = _uptrend()
+        return [{"symbol": "frxEURUSD", "name": "EUR/USD", "kind": "forex",
+                 "bias": "bullish structure", "rsi": 55, "quote_fresh": True,
+                 "_candles": candles}]
+
+    def test_the_scan_records_its_directional_reads(self):
+        recorded = quant_mode.record_scan_plans(quant_mode._ranked_plans(self._results()))
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0]["symbol"], "frxEURUSD")
+        self.assertEqual(recorded[0]["status"], "open")
+
+    def test_a_second_scan_does_not_duplicate_the_same_call(self):
+        plans = quant_mode._ranked_plans(self._results())
+        self.assertEqual(len(quant_mode.record_scan_plans(plans)), 1)
+        self.assertEqual(quant_mode.record_scan_plans(plans), [])
+        self.assertEqual(self.tracker.summary()["open"], 1)
+
+    def test_a_flat_scan_records_nothing(self):
+        results = [{"symbol": "frxEURUSD", "name": "EUR/USD", "kind": "forex",
+                    "bias": "mixed / range-bound", "_candles": _chop()}]
+        self.assertEqual(quant_mode.record_scan_plans(quant_mode._ranked_plans(results)), [])
+
+    def test_the_dashboard_reports_what_was_tracked(self):
+        plans = quant_mode._ranked_plans(self._results())
+        recorded = quant_mode.record_scan_plans(plans)
+        text, voice, _signature = quant_mode._render_dashboard(
+            self._results(), 1, 0, 15, plans=plans, recorded=recorded)
+        self.assertIn("TRACKED 1 new call(s)", text)
+        self.assertIn("EURUSD bullish", text)
+        self.assertIn("prediction tracker", voice)
+
+    def test_the_dashboard_says_when_nothing_new_was_tracked(self):
+        plans = quant_mode._ranked_plans(self._results())
+        quant_mode.record_scan_plans(plans)
+        text, _voice, _signature = quant_mode._render_dashboard(
+            self._results(), 1, 0, 15, plans=plans, recorded=[])
+        self.assertIn("no new directional call this scan", text)

@@ -14,6 +14,7 @@ from typing import Any
 from trading.analysis import analyze
 from trading.intelligence import build_trade_plan, format_plan
 from trading.market_data import DerivPublicData
+from trading.tracker import record_new, summary as tracker_summary
 from trading.research import cross_market_report, market_profile, quality_report
 
 _DEFAULT_INTERVAL_MINUTES = 15
@@ -142,9 +143,37 @@ def _ranked_plans(results: list[dict], limit: int = 3) -> list[dict]:
     return [plan for _score, plan in ranked[:limit]]
 
 
-def _strongest_plan(results: list[dict]) -> dict | None:
-    ranked = _ranked_plans(results, limit=1)
-    return ranked[0] if ranked else None
+def _strongest_plan(plans: list[dict]) -> dict | None:
+    return plans[0] if plans else None
+
+
+def record_scan_plans(plans: list[dict], limit: int = 3) -> list[dict]:
+    """Write the scan's directional reads into the prediction tracker.
+
+    The scan is a survey; the tracker is how the assistant is held to what it
+    said. Recording only the strongest few keeps the tracker about calls, not
+    about every instrument, and `record_new` keeps a refresh from duplicating a
+    call it is already holding open.
+    """
+    recorded = []
+    for plan in plans[:limit]:
+        if plan.get("bias") not in {"bullish", "bearish"}:
+            continue
+        if not all(isinstance(plan.get(key), (int, float))
+                   for key in ("entry", "stop", "target")):
+            continue
+        record = record_new(plan)
+        if record:
+            recorded.append(record)
+    return recorded
+
+
+def _recorded_line(recorded: list[dict], open_total: int) -> list[str]:
+    if not recorded:
+        return ["", f"TRACKED: no new directional call this scan ({open_total} already open)."]
+    names = ", ".join(f"{record['symbol']} {record['bias']}" for record in recorded)
+    return ["", f"TRACKED {len(recorded)} new call(s) — {names}. "
+            f"{open_total} prediction(s) are now open and will be graded against price."]
 
 
 def _plan_block(plans: list[dict]) -> list[str]:
@@ -168,7 +197,11 @@ def _bias_key(result: dict) -> str:
 
 def _render_dashboard(results: list[dict], total: int, failed: int,
                       interval_minutes: int, stopped: bool = False,
-                      relations: dict | None = None) -> tuple[str, str, tuple]:
+                      relations: dict | None = None,
+                      plans: list[dict] | None = None,
+                      recorded: list[dict] | None = None) -> tuple[str, str, tuple]:
+    plans = _ranked_plans(results) if plans is None else plans
+    recorded = [] if recorded is None else recorded
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     successful = [row for row in results if "error" not in row]
     counts = {key: sum(_bias_key(row) == key for row in successful)
@@ -240,7 +273,8 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
         if leaders:
             _, value, label, samples = max(leaders)
             lines.append(f"  Largest next-aligned-sample lag association: {label} {value:+.2f} across {samples} samples; not causal evidence.")
-    lines.extend(_plan_block(_ranked_plans(results)))
+    lines.extend(_plan_block(plans))
+    lines.extend(_recorded_line(recorded, tracker_summary()["open"]))
     lines.extend([
         "",
         "Method: deterministic SMA20/SMA50 structure, RSI14 and ATR14 from completed candles; descriptive, not a prediction. "
@@ -252,7 +286,7 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
     if len(text) > 3900:
         # Retain every scan's totals and method, but keep the UI payload bounded.
         text = text[:3700] + "\n… Dashboard list shortened for display; all eligible feed instruments were still scanned."
-    strongest = _strongest_plan(results)
+    strongest = _strongest_plan(plans)
     voice = (f"The read-only quant scan checked {len(successful)} of {total} Deriv Forex and synthetic markets. "
              f"It found {counts['bullish']} with bullish structure, {counts['bearish']} with bearish structure, "
              f"and {counts['mixed']} mixed or range-bound; {elevated_vol} show elevated recent volatility. "
@@ -266,6 +300,9 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
                   f"conviction {strongest['conviction']}: entry {strongest['entry']}, "
                   f"stop {strongest['stop']}, target {strongest['target']}. "
                   "It is a hypothesis with a stop, not a promise. ")
+    if recorded:
+        voice += (f"I have written {len(recorded)} directional call(s) into the prediction "
+                  "tracker, so we can check later whether they were right. ")
     voice += (f"Monitoring will refresh in {interval_minutes} minutes." if not stopped else "Trading mode is stopped.")
     relation_signature = tuple((item["left"], item["right"], round(item["correlation"], 2))
                                for item in (relations or {}).get("pairs", [])[:4]
@@ -328,8 +365,12 @@ class QuantMonitor:
                     results, total, failed, relations = _scan_once(provider, self.stop_event)
                     if self.stop_event.is_set():
                         break
+                    plans = _ranked_plans(results)
+                    # The scan is only useful if its calls are checkable later.
+                    recorded = record_scan_plans(plans)
                     text, voice, signature = _render_dashboard(results, total, failed,
-                                                               self.interval_minutes, relations=relations)
+                                                               self.interval_minutes, relations=relations,
+                                                               plans=plans, recorded=recorded)
                     self.last_scan_at = time.time()
                     self.last_error = ""
                     # Initial summary is spoken; subsequent summaries are spoken
