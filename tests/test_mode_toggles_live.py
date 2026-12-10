@@ -12,67 +12,12 @@ the mode path touches are set.
 """
 from __future__ import annotations
 
-import importlib
-import sys
-import types
 import unittest
 from unittest import mock
 
+import _main_loader
 
-def _load_main():
-    try:
-        return importlib.import_module("main")
-    except ModuleNotFoundError as exc:
-        missing = exc.name or ""
-        if missing not in {"sounddevice", "google", "google.genai", "ui"}:
-            raise
-    return _load_main_with_stubs()
-
-
-def _load_main_with_stubs():
-    """Import main.py with placeholder hardware/Qt modules."""
-    stubs = {}
-
-    sounddevice = types.ModuleType("sounddevice")
-
-    class _Stream:
-        def __init__(self, *args, **kwargs):
-            pass
-
-    sounddevice.Stream = _Stream
-    sounddevice.InputStream = _Stream
-    sounddevice.OutputStream = _Stream
-    sounddevice.query_devices = lambda *a, **k: []
-    stubs["sounddevice"] = sounddevice
-
-    google = types.ModuleType("google")
-    genai = types.ModuleType("google.genai")
-
-    class _Types:
-        def __getattr__(self, name):
-            return type(name, (), {})
-
-    genai.types = _Types()
-    stubs["google"] = google
-    stubs["google.genai"] = genai
-
-    ui = types.ModuleType("ui")
-    ui.JarvisUI = type("JarvisUI", (), {})
-    stubs["ui"] = ui
-
-    saved = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        return importlib.import_module("main")
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
-
-
-main = _load_main()
+main = _main_loader.load_main()
 JarvisLive = main.JarvisLive
 VoiceCommand = main.VoiceCommand
 
