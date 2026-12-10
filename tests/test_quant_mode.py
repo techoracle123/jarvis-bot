@@ -3,8 +3,8 @@ import unittest
 from unittest.mock import patch
 
 from actions import trading_mode
-from trading import quant_mode
 from tests.test_intelligence import _chop, _downtrend, _uptrend
+from trading import quant_mode
 
 
 class _Provider:

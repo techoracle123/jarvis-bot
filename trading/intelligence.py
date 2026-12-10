@@ -453,7 +453,7 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
     result = {
         "symbol": symbol, "title": title, "bias": "undetermined",
         "conviction": "low", "score": 0, "entry": None, "stop": None,
-        "target": None, "risk_reward": None, "reasons": [], "warnings": [],
+        "target": None, "risk_reward": None, "targets": [], "reasons": [], "warnings": [],
         "structure": None, "concepts": {}, "flow": None, "sentiment": None,
         "levels": {},
     }
@@ -625,8 +625,8 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
 
     if bias == "neutral":
         result["warnings"].append(
-            f"no edge: the layers disagree (score {score}). This is a valid "
-            "answer — a flat market is a flat market.")
+            "the layers disagree, so there is no directional edge. A flat market "
+            "is a valid answer, not a scan failure.")
         result["conviction"] = "none"
         return result
 
@@ -674,8 +674,39 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
         digits = 5
     result["entry"] = round(entry, digits)
     result["stop"] = round(stop, digits)
-    result["target"] = round(target, digits)
-    result["risk_reward"] = round(abs(target - entry) / abs(entry - stop), 2) if entry != stop else None
+    # Geometry is computed from the ROUNDED levels, so the headline target, the
+    # ladder and the risk/reward figure all describe the same numbers. Deriving
+    # the target from unrounded entry/stop and then rounding it produced a target
+    # one pip away from the ladder's second level.
+    risk = abs(result["entry"] - result["stop"])
+    if risk > 0:
+        sign = 1.0 if bias == "bullish" else -1.0
+        result["target"] = round(result["entry"] + sign * risk * float(risk_reward), digits)
+        result["risk_reward"] = round(float(risk_reward), 2)
+    else:
+        result["target"] = round(target, digits)
+        result["risk_reward"] = None
+
+    # A single target at the full reward/risk is crude: it is either all in or
+    # all out, and the position is exposed to the full stop for the whole run.
+    # A ladder scales out, so the first level is paid before the second is
+    # reached. The requested `target` stays the headline level and is the one
+    # the tracker grades the trade against.
+    if risk > 0:
+        ladder = [1.0, float(risk_reward), float(risk_reward) * 1.5, float(risk_reward) * 2.0]
+        seen, targets = set(), []
+        for multiple in ladder:
+            price = (result["entry"] + risk * multiple) if bias == "bullish" \
+                else (result["entry"] - risk * multiple)
+            price = round(price, digits)
+            if price in seen or price <= 0:
+                continue
+            seen.add(price)
+            targets.append({"label": f"TP{len(targets) + 1}", "price": price,
+                            "multiple": round(multiple, 2)})
+        result["targets"] = targets
+    else:
+        result["targets"] = []
 
     if abs(score) >= 7:
         conviction = "high"
@@ -707,11 +738,16 @@ def format_plan(plan: dict) -> str:
         return (f"{plan['symbol']}: no trade. The layers disagree "
                 f"(score {plan.get('score')}). " + " ".join(plan.get("warnings", []))).strip()
     words = {"bullish": "bullish — expecting upside", "bearish": "bearish — expecting downside"}
+    targets = plan.get("targets") or []
+    if targets:
+        ladder = " · ".join(f"{t['label']} {t['price']}" for t in targets)
+    else:
+        ladder = f"Target {plan.get('target')}"
     lines = [
         f"{plan['symbol']}: {words.get(plan['bias'], plan['bias'])}",
         f"Conviction: {plan.get('conviction')} (agreement score {plan.get('score')})",
-        (f"Entry {plan.get('entry')} · Stop {plan.get('stop')} · Target {plan.get('target')}"
-         f" · reward/risk {plan.get('risk_reward')}"),
+        f"Entry {plan.get('entry')} · Stop {plan.get('stop')} · reward/risk {plan.get('risk_reward')}",
+        ladder,
         "Why:",
     ]
     lines += [f"  - {r}" for r in plan.get("reasons", [])[:8]]
@@ -720,3 +756,32 @@ def format_plan(plan: dict) -> str:
         lines += [f"  - {w}" for w in plan["warnings"]]
     lines.append("This is a hypothesis from public data, not financial advice.")
     return "\n".join(lines)
+
+
+def format_signal(plan: dict) -> str:
+    """The terse signal line: side, entry, take-profit ladder, stop, reward/risk.
+
+    This is the format signal channels post, and it is reproduced here as a
+    *convention*, not copied from any of them: a side, an entry, several
+    take-profit levels, a stop, a reward/risk figure, and a risk reminder. It is
+    deliberately one line, because a signal that needs a paragraph to read is
+    not a signal.
+    """
+    bias = plan.get("bias")
+    if bias not in ("bullish", "bearish"):
+        return f"{plan.get('symbol')}: no trade. " + " ".join(plan.get("warnings", [])).strip()
+    side = "BUY" if bias == "bullish" else "SELL"
+    targets = plan.get("targets") or []
+    ladder = " ".join(f"{t['label']}:{t['price']}" for t in targets) if targets \
+        else f"TP:{plan.get('target')}"
+    line = (f"{side} {plan.get('symbol')} · Entry:{plan.get('entry')} · {ladder} "
+            f"· SL:{plan.get('stop')} · {plan.get('risk_reward')} RR")
+    return line
+
+
+def signal_note(plan: dict) -> str:
+    """The risk line that must travel with a signal, not buried in the chart."""
+    risk = plan.get("risk_reward")
+    return (f"One to {risk} reward/risk. Scale out at the levels — do not risk "
+            "more than you can afford to lose. Read-only analysis, not advice."
+            if risk else "Read-only analysis, not advice.")

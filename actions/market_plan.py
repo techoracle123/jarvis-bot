@@ -17,7 +17,12 @@ from datetime import UTC, datetime
 
 from core import outcome
 from trading.feed import MarketFeed
-from trading.intelligence import build_trade_plan, format_plan
+from trading.intelligence import (
+    build_trade_plan,
+    format_plan,
+    format_signal,
+    signal_note,
+)
 from trading.market_data import MarketDataError
 from trading.plan_chart import write_plan_chart
 from trading.tracker import record_plan
@@ -40,6 +45,12 @@ def _clean_symbol(requested: str) -> str:
 
 def _format_report(plan: dict, market: dict, headlines=None) -> str:
     lines = [format_plan(plan)]
+    # The one-line version is what the user reads at a glance; the breakdown
+    # below is what makes it checkable. Both travel together.
+    if plan.get("bias") in ("bullish", "bearish"):
+        lines.append("")
+        lines.append(f"SIGNAL: {format_signal(plan)}")
+        lines.append(signal_note(plan))
     if headlines:
         sentiment = plan.get("sentiment") or {}
         lines.append("")

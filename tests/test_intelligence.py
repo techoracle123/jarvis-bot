@@ -208,3 +208,76 @@ class PlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetLadderTests(unittest.TestCase):
+    """A single target forces all-in/all-out; a ladder scales out."""
+
+    def test_a_bullish_plan_carries_a_ladder_of_take_profits(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        self.assertEqual(plan["bias"], "bullish")
+        targets = plan["targets"]
+        self.assertGreaterEqual(len(targets), 3)
+        self.assertEqual([t["label"] for t in targets],
+                         [f"TP{i}" for i in range(1, len(targets) + 1)])
+        prices = [t["price"] for t in targets]
+        self.assertEqual(prices, sorted(prices))
+        # The headline target is still the one the tracker grades against.
+        self.assertEqual(plan["target"], targets[1]["price"])
+        self.assertEqual(targets[1]["multiple"], 2.0)
+
+    def test_a_bearish_ladder_runs_downwards(self):
+        plan = ti.build_trade_plan("EURUSD", _downtrend(), pip_size=5)
+        self.assertEqual(plan["bias"], "bearish")
+        prices = [t["price"] for t in plan["targets"]]
+        self.assertEqual(prices, sorted(prices, reverse=True))
+        self.assertLess(prices[0], plan["entry"])
+
+    def test_the_first_level_is_one_risk_so_the_trade_can_pay_for_itself(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        risk = plan["entry"] - plan["stop"]
+        self.assertAlmostEqual(plan["targets"][0]["price"], plan["entry"] + risk, places=4)
+
+    def test_a_neutral_plan_has_no_ladder(self):
+        plan = ti.build_trade_plan("EURUSD", _chop())
+        self.assertEqual(plan["bias"], "neutral")
+        self.assertEqual(plan["targets"], [])
+
+    def test_the_signal_line_is_one_readable_line(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        line = ti.format_signal(plan)
+        self.assertTrue(line.startswith("BUY EURUSD"))
+        self.assertIn("Entry:", line)
+        self.assertIn("SL:", line)
+        self.assertIn("RR", line)
+        self.assertEqual(line.count("TP"), len(plan["targets"]))
+        self.assertNotIn("\n", line)
+
+    def test_a_neutral_signal_says_no_trade(self):
+        plan = ti.build_trade_plan("EURUSD", _chop())
+        self.assertIn("no trade", ti.format_signal(plan))
+
+    def test_the_risk_note_always_travels_with_the_signal(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        note = ti.signal_note(plan)
+        self.assertIn(str(plan["risk_reward"]), note)
+        self.assertIn("not advice", note)
+
+    def test_the_ladder_is_shown_in_the_written_plan(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        text = ti.format_plan(plan)
+        self.assertIn("TP1", text)
+        self.assertIn("TP4", text)
+
+
+class FlatMarketWordingTests(unittest.TestCase):
+    """A flat market is an answer, not a failure to report one."""
+
+    def test_the_no_trade_line_does_not_repeat_itself(self):
+        plan = ti.build_trade_plan("EURUSD", _chop())
+        text = ti.format_plan(plan)
+        first = text.splitlines()[0]
+        self.assertIn("no trade", first)
+        self.assertIn("score 3", first)
+        self.assertEqual(first.count("the layers disagree"), 1)
+        self.assertIn("not a scan failure", text)
