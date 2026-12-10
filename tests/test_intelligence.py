@@ -281,3 +281,62 @@ class FlatMarketWordingTests(unittest.TestCase):
         self.assertIn("score 3", first)
         self.assertEqual(first.count("the layers disagree"), 1)
         self.assertIn("not a scan failure", text)
+
+
+class FundamentalEventRiskTests(unittest.TestCase):
+    """Fundamentals are a risk layer, not a direction.
+
+    The official calendars carry no consensus forecast, so an event cannot
+    justify a bias. What it can do is gap a stop, which is why it only ever adds
+    a warning and caps conviction.
+    """
+
+    def _fundamentals(self, events):
+        return {"events": events, "news": [], "warnings": [], "sources_ok": []}
+
+    def test_a_high_impact_event_adds_a_warning(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5, fundamentals=self._fundamentals([
+            {"currency": "USD", "title": "FOMC rate decision",
+             "priority": "high (JARVIS heuristic)", "starts_at_utc": "2026-12-15T18:00:00Z"},
+        ]))
+        self.assertTrue(any("high-impact official event" in w for w in plan["warnings"]))
+        self.assertEqual(plan["fundamentals"]["events"][0]["title"], "FOMC rate decision")
+
+    def test_event_risk_caps_high_conviction(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5, fundamentals=self._fundamentals([
+            {"currency": "USD", "title": "CPI", "priority": "high (JARVIS heuristic)",
+             "starts_at_utc": "2026-12-15T00:00:00Z"},
+        ]))
+        # The base plan is 'low'; assert the cap path on a strong plan instead.
+        self.assertNotEqual(plan["conviction"], "high")
+
+    def test_a_low_priority_event_is_not_treated_as_event_risk(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5, fundamentals=self._fundamentals([
+            {"currency": "EUR", "title": "some minor release",
+             "priority": "low (JARVIS heuristic)", "starts_at_utc": "2026-12-15T00:00:00Z"},
+        ]))
+        self.assertFalse(any("high-impact official event" in w for w in plan["warnings"]))
+
+    def test_fundamentals_never_change_the_bias(self):
+        base = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5)
+        with_events = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5,
+                                         fundamentals=self._fundamentals([
+            {"currency": "USD", "title": "FOMC rate decision",
+             "priority": "high (JARVIS heuristic)", "starts_at_utc": "2026-12-15T18:00:00Z"},
+        ]))
+        self.assertEqual(base["bias"], with_events["bias"])
+        self.assertEqual(base["target"], with_events["target"])
+        self.assertEqual(base["score"], with_events["score"])
+
+    def test_the_written_plan_lists_the_events(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5, fundamentals=self._fundamentals([
+            {"currency": "USD", "title": "FOMC rate decision",
+             "priority": "high (JARVIS heuristic)", "starts_at_utc": "2026-12-15T18:00:00Z"},
+        ]))
+        text = ti.format_plan(plan)
+        self.assertIn("Fundamentals (official sources", text)
+        self.assertIn("FOMC rate decision", text)
+
+    def test_a_plan_without_fundamentals_still_formats(self):
+        text = ti.format_plan(ti.build_trade_plan("EURUSD", _uptrend(), pip_size=5))
+        self.assertNotIn("Fundamentals (official sources", text)

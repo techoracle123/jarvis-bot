@@ -440,9 +440,28 @@ def sentiment_from_headlines(headlines, title: str = "") -> dict:
 #  The plan
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _event_risk(fundamentals: dict) -> list[str]:
+    """High-impact official events that land inside the trade window.
+
+    Fundamentals are not a directional input here: none of these sources carry a
+    consensus forecast, so an event cannot justify a direction. What an event CAN
+    do is make a stop meaningless — a rate decision gaps straight through it — so
+    this is reported as risk, and it caps conviction rather than adding to it.
+    """
+    events = (fundamentals or {}).get("events") or []
+    risky = []
+    for event in events:
+        priority = str(event.get("priority") or "").casefold()
+        if not priority.startswith("high"):
+            continue
+        when = str(event.get("starts_at_utc") or event.get("date") or "date unknown")
+        risky.append(f"{event.get('currency')} {event.get('title')} ({when})")
+    return risky[:3]
+
+
 def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
                      headlines=None, risk_reward: float = 2.0,
-                     pip_size: int = 0) -> dict:
+                     pip_size: int = 0, fundamentals: dict | None = None) -> dict:
     """Turn structure + SMC + flow into a reasoned, trackable hypothesis.
 
     The output is deliberately structured so `trading.tracker` can store it and
@@ -455,7 +474,7 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
         "conviction": "low", "score": 0, "entry": None, "stop": None,
         "target": None, "risk_reward": None, "targets": [], "reasons": [], "warnings": [],
         "structure": None, "concepts": {}, "flow": None, "sentiment": None,
-        "levels": {},
+        "fundamentals": None, "levels": {},
     }
     if len(candles) < 30:
         result["warnings"].append("not enough candles for a structural read")
@@ -716,6 +735,19 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
         conviction = "low"
     result["conviction"] = conviction
 
+    # ── layer 6: fundamentals, as risk rather than direction ──────────────────
+    if fundamentals:
+        result["fundamentals"] = fundamentals
+        risky = _event_risk(fundamentals)
+        if risky:
+            result["warnings"].append(
+                "high-impact official event(s) in the trade window — a stop can be "
+                "gapped through: " + "; ".join(risky))
+            # Event risk does not add agreement, so it cannot raise conviction;
+            # it can only take it away.
+            if result["conviction"] == "high":
+                result["conviction"] = "moderate"
+
     if flow["aggression"] == "balanced":
         result["warnings"].append("order flow is balanced — the proxy sees no aggression either way")
     if flow["velocity"] and flow["velocity"] > 1.6:
@@ -751,6 +783,13 @@ def format_plan(plan: dict) -> str:
         "Why:",
     ]
     lines += [f"  - {r}" for r in plan.get("reasons", [])[:8]]
+    fundamentals = plan.get("fundamentals") or {}
+    events = fundamentals.get("events") or []
+    if events:
+        lines.append("Fundamentals (official sources, no consensus forecast):")
+        for event in events[:3]:
+            when = str(event.get("starts_at_utc") or event.get("date") or "date unknown")
+            lines.append(f"  - {event.get('currency')} {event.get('title')} · {when}")
     if plan.get("warnings"):
         lines.append("Watch:")
         lines += [f"  - {w}" for w in plan["warnings"]]

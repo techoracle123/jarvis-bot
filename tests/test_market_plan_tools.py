@@ -143,3 +143,51 @@ class MarketViewToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FundamentalLayerTests(unittest.TestCase):
+    """The plan must carry official event risk when it is asked for."""
+
+    def setUp(self):
+        import pathlib
+        import tempfile
+        from trading import tracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self._path = tracker._PATH
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        from trading import tracker
+        tracker._PATH = self._path
+        self.tmp.cleanup()
+
+    def _context(self):
+        return {"pair": "EURUSD", "events": [
+            {"currency": "USD", "title": "FOMC rate decision",
+             "priority": "high (JARVIS heuristic)",
+             "starts_at_utc": "2026-12-15T18:00:00Z"}],
+            "news": [], "warnings": [], "sources_ok": []}
+
+    def test_the_plan_includes_event_risk_by_default(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()), \
+                mock.patch("trading.macro.get_context", return_value=self._context()):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("Fundamentals (official sources", out)
+        self.assertIn("FOMC rate decision", out)
+        self.assertIn("high-impact official event", out)
+
+    def test_fundamentals_can_be_turned_off(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()), \
+                mock.patch("trading.macro.get_context",
+                           side_effect=AssertionError("should not be called")):
+            out = market_plan.market_plan({"symbol": "EURUSD", "include_fundamentals": False})
+        self.assertNotIn("Fundamentals (official sources", out)
+
+    def test_a_macro_failure_does_not_lose_the_plan(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()), \
+                mock.patch("trading.macro.get_context",
+                           side_effect=OSError("network down")):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("bullish", out)
+        self.assertIn("TRACKED", out, "a macro failure must not cost the plan its record")
+        self.assertNotIn("Fundamentals (official sources", out)

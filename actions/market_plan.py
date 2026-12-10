@@ -89,8 +89,8 @@ def _format_report(plan: dict, market: dict, headlines=None) -> str:
         lines.append(plan["source_note"] + ".")
     lines.append(
         "Layers: ICT structure (swings/BOS/CHoCH), SMC (order blocks, fair value gaps, liquidity, "
-        "premium/discount), momentum (EMA/RSI/MACD), order-flow proxy, headline keywords. "
-        "Each layer can disagree; conviction comes from how many agree."
+        "premium/discount), momentum (EMA/RSI/MACD), order-flow proxy, headline keywords, and official "
+        "event risk. Each layer can disagree; conviction comes from how many agree."
     )
     lines.append("No account is accessed and no order is placed. This is a hypothesis, not advice.")
     return "\n".join(lines)
@@ -141,10 +141,22 @@ def market_plan(parameters: dict, player=None, **_context) -> str:
         except Exception:
             headlines = None
 
+    fundamentals = None
+    if params.get("include_fundamentals") is not False:
+        # Official economic calendars for the pair's currencies. Off by default
+        # only because it is a network read; it never supplies a direction, only
+        # event risk, so it is reported as a warning and can cap conviction.
+        try:
+            from trading.macro import get_context
+            fundamentals = get_context(market.get("symbol") or requested)
+        except Exception as exc:
+            print(f"[MarketPlan] Fundamentals could not be read: {type(exc).__name__}: {exc}")
+
     plan = build_trade_plan(market.get("symbol") or requested, rows,
                             title=market.get("display_name") or "",
                             headlines=headlines, risk_reward=risk_reward,
-                            pip_size=int((market.get("quote") or {}).get("pip_size") or 0))
+                            pip_size=int((market.get("quote") or {}).get("pip_size") or 0),
+                            fundamentals=fundamentals)
     plan["timeframe"] = timeframe
     # Label the candles with the feed that actually produced them. TradingView
     # has no account-free historical-candle endpoint, so asking for TradingView
@@ -195,7 +207,8 @@ TOOL = {
         "Use when the user asks what you think happens next in a market, for a prediction, a trade idea, "
         "or a target and stop. Combine ICT structure (swings, BOS, CHoCH), SMC concepts (order blocks, fair "
         "value gaps, liquidity pools, premium/discount vs range equilibrium), momentum (EMA20/50/200, RSI, "
-        "MACD), a candle-based order-flow proxy, and optional headline keywords. Always give entry, stop and "
+        "MACD), a candle-based order-flow proxy, optional headline keywords, and official economic-calendar "
+        "event risk for the pair's currencies (a warning and a conviction cap, never a direction). Always give entry, stop and "
         "target levels with the reasons, and state conviction and which layers disagreed. A flat market is a "
         "valid answer: say 'no trade' instead of inventing a direction. The plan is recorded in the prediction "
         "tracker so it can be graded later. Read-only: no account, no order, no trade management. Never claim "
@@ -209,6 +222,8 @@ TOOL = {
             "bars": {"type": "INTEGER", "description": "Candles to analyse, 120–500. Default 400."},
             "risk_reward": {"type": "NUMBER", "description": "Target distance in units of risk, 1.0–5.0. Default 2.0."},
             "include_headlines": {"type": "BOOLEAN", "description": "Include headline keyword sentiment. Default false."},
+            "include_fundamentals": {"type": "BOOLEAN",
+                                     "description": "Include official economic-calendar event risk. Default true."},
         },
         "required": ["symbol"],
     },
