@@ -500,13 +500,19 @@ def _ensure_network_access(*ports: int) -> None:
                 pass
         return False
 
+    # Every branch below used a single bare `port`, which this function does not
+    # have: the signature is `*ports`. Opening remote control on Linux raised
+    # NameError inside a background thread — swallowed, so the phone stayed
+    # unreachable and nothing was printed. Each branch is now opened for every
+    # port, matching what the Windows branch already did.
     try:  # ufw
         r = subprocess.run(["ufw", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
         if "active" in r.stdout.lower():
-            if _privileged(["ufw", "allow", f"{port}/tcp"]):
-                print(f"[Dashboard] ufw: port {port} allowed.")
+            done = [_privileged(["ufw", "allow", f"{pt}/tcp"]) for pt in ports]
+            if all(done):
+                print(f"[Dashboard] ufw: port(s) {', '.join(str(pt) for pt in ports)} allowed.")
             else:
-                print(f"[Dashboard] Run manually:  sudo ufw allow {port}/tcp")
+                print("[Dashboard] Run manually:  " + " && ".join(f"sudo ufw allow {pt}/tcp" for pt in ports))
             return
     except FileNotFoundError:
         pass
@@ -516,12 +522,16 @@ def _ensure_network_access(*ports: int) -> None:
             ["firewall-cmd", "--state"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         if "running" in r.stdout.lower():
-            ok = (_privileged(["firewall-cmd", "--add-port", f"{port}/tcp", "--permanent"])
-                  and _privileged(["firewall-cmd", "--reload"]))
+            ok = all(_privileged(["firewall-cmd", "--add-port", f"{pt}/tcp", "--permanent"])
+                     for pt in ports)
             if ok:
-                print(f"[Dashboard] firewalld: port {port} allowed.")
+                ok = _privileged(["firewall-cmd", "--reload"])
+            if ok:
+                print(f"[Dashboard] firewalld: port(s) {', '.join(str(pt) for pt in ports)} allowed.")
             else:
-                print(f"[Dashboard] Run manually:  sudo firewall-cmd --add-port={port}/tcp --permanent && sudo firewall-cmd --reload")
+                print("[Dashboard] Run manually:  "
+                      + " && ".join(f"sudo firewall-cmd --add-port={pt}/tcp --permanent" for pt in ports)
+                      + " && sudo firewall-cmd --reload")
             return
     except FileNotFoundError:
         pass
@@ -529,10 +539,13 @@ def _ensure_network_access(*ports: int) -> None:
     try:  # iptables (not persistent but works until reboot)
         r = subprocess.run(["iptables", "-L", "INPUT", "-n"], capture_output=True, timeout=5)
         if r.returncode == 0:
-            if _privileged(["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"]):
-                print(f"[Dashboard] iptables: port {port} opened.")
+            done = [_privileged(["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(pt), "-j", "ACCEPT"])
+                     for pt in ports]
+            if all(done):
+                print(f"[Dashboard] iptables: port(s) {', '.join(str(pt) for pt in ports)} opened.")
             else:
-                print(f"[Dashboard] Run manually:  sudo iptables -A INPUT -p tcp --dport {port} -j ACCEPT")
+                print("[Dashboard] Run manually:  "
+                      + " && ".join(f"sudo iptables -A INPUT -p tcp --dport {pt} -j ACCEPT" for pt in ports))
     except FileNotFoundError:
         pass  # no iptables means firewall is probably off — nothing to do
 
