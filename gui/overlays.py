@@ -2029,6 +2029,7 @@ class TradingModeOverlay(_HudOverlay):
 
     INTRO_S = 2.8
     TICKER_H = 34
+    HEADER_H = 58      # gui/window.py fixes the header bar at this height
     _N = 90
 
     def __init__(self, parent=None):
@@ -2077,13 +2078,22 @@ class TradingModeOverlay(_HudOverlay):
         return pts
 
     def _fit_to_parent(self) -> None:
+        """Fill the HUD area without ever covering the header.
+
+        The overlay is a child of the central widget, whose top 58 px are the
+        header bar. Drawing at y=0 put the entrance sweep and the settled
+        ticker straight over FACE / LISTEN / TEACH / TRADE — exactly the
+        "switching modes covers my buttons" complaint. Everything is inset by
+        the header height so the switches stay visible and clickable.
+        """
         p = self.parentWidget()
         if p is None:
             return
+        top = self.HEADER_H
         if self._mode == "ticker":
-            self.setGeometry(0, 0, p.width(), self.TICKER_H)
+            self.setGeometry(0, top, p.width(), self.TICKER_H)
         else:
-            self.setGeometry(0, 0, p.width(), p.height())
+            self.setGeometry(0, top, p.width(), max(0, p.height() - top))
 
     def resizeEvent(self, event):
         self._fit_to_parent()
