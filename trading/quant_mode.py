@@ -138,6 +138,13 @@ def _ranked_plans(results: list[dict], limit: int = 3) -> list[dict]:
             continue
         if plan.get("bias") not in {"bullish", "bearish"}:
             continue
+        # The tracker grades only bars after this epoch, so a scan call is not
+        # later judged by the price action that produced it.
+        candles = row.get("_candles") or []
+        try:
+            plan["planned_at"] = int(candles[-1].get("time") or candles[-1].get("epoch") or 0)
+        except (TypeError, ValueError, IndexError, KeyError):
+            plan["planned_at"] = None
         ranked.append((abs(plan.get("score") or 0), plan))
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [plan for _score, plan in ranked[:limit]]

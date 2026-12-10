@@ -84,6 +84,17 @@ def _price(candle: dict | None) -> float | None:
         return None
 
 
+def _candle_time(candle: dict | None) -> int | None:
+    """A candle's epoch, from whichever key the feed used."""
+    if not candle:
+        return None
+    for key in ("time", "epoch", "close_time"):
+        value = _number(candle.get(key))
+        if value is not None:
+            return int(value)
+    return None
+
+
 def record_plan(plan: dict, *, status: str = "open") -> dict | None:
     """Append a trade plan to the tracker. Returns the stored record.
 
@@ -106,6 +117,12 @@ def record_plan(plan: dict, *, status: str = "open") -> dict | None:
             "id": f"{plan['symbol']}-{_utc_now()}-{len(data['plans'])}",
             "symbol": plan["symbol"],
             "recorded_at": _utc_now(),
+            # The epoch of the last candle the plan was built from. Grading walks
+            # only bars AFTER it: without this the grader started at bar zero of
+            # whatever history the refresh supplied, so a plan formed at the top
+            # of a rising market was "stopped out" by candles from before the
+            # call was ever made.
+            "planned_at": plan.get("planned_at"),
             "status": status,
             "bias": plan.get("bias"),
             "conviction": plan.get("conviction"),
@@ -197,7 +214,17 @@ def _resolve(record: dict, candles: list[dict]) -> dict:
     if not all(_number(v) is not None for v in (entry, stop, target)):
         return {"status": "invalid", "result": "no usable geometry"}
 
+    # Only the path AFTER the plan existed. `market_plan_status` refreshes with
+    # the last 300 bars, so without this cut a plan formed on the final bar of
+    # that window would be graded against the whole 300 bars of its own past —
+    # and a bullish call on a rising chart would be marked stopped out by the
+    # dip at the start of the window. Records written before the epoch was
+    # stored have no cut, which is the honest fallback: no time, no cut.
+    planned_at = _number(record.get("planned_at"))
     usable = [c for c in candles if _price(c) is not None]
+    if planned_at is not None:
+        usable = [c for c in usable
+                  if (_candle_time(c) or 0) > int(planned_at)]
     if not usable:
         return {"status": "open", "result": None}
 

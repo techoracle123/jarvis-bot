@@ -258,3 +258,74 @@ class NoTradeIsNotAPredictionTests(unittest.TestCase):
         out = tracker.summary()
         self.assertEqual(out["open"], 0)
         self.assertEqual(out["plans"][-1]["status"], "invalid")
+
+
+class GradingWindowTests(unittest.TestCase):
+    """A plan is graded on the path that FOLLOWED it, not on its own history.
+
+    `market_plan_status` refreshes with the last 300 bars, so a plan formed on
+    the final bar of that window was previously graded against all 300 bars —
+    its own past. A bullish call on a rising chart came back "stopped out" from
+    the dip at the start of the window, which made the tracker's one honest
+    number wrong.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        tracker._PATH = None
+        self.tmp.cleanup()
+
+    def _record(self, planned_at):
+        plan = {"symbol": "EURUSD", "bias": "bullish", "entry": 1.02,
+                "stop": 0.99, "target": 1.05, "reasons": [], "warnings": []}
+        if planned_at is not None:
+            plan["planned_at"] = planned_at
+        return tracker.record_plan(plan)
+
+    def test_bars_before_the_plan_do_not_grade_it(self):
+        # Bar 0 trades down to 0.98 — through the 0.99 stop — then the plan is
+        # recorded at bar 1 and price rises to the target. Old behaviour: stop.
+        rows = _rising(start=1.02, step=0.01, n=40)
+        rows[0] = dict(rows[0], low=0.98)
+        record = self._record(planned_at=rows[1]["time"])
+        tracker.update_tracked({"EURUSD": rows})
+        out = tracker.summary()
+        self.assertEqual(out["plans"][-1]["status"], "resolved")
+        self.assertEqual(out["plans"][-1]["result"], "target hit")
+
+    def test_the_bar_the_plan_was_formed_on_is_not_the_future(self):
+        """Grading must start strictly AFTER the plan's last candle."""
+        rows = _rising(start=1.02, step=0.01, n=40)
+        rows[1] = dict(rows[1], low=0.98)          # would stop, but it is the past
+        self._record(planned_at=rows[1]["time"])
+        tracker.update_tracked({"EURUSD": rows})
+        self.assertEqual(tracker.summary()["plans"][-1]["result"], "target hit")
+
+    def test_a_plan_formed_on_the_last_bar_is_still_open(self):
+        """No future bars exist, so there is nothing to grade — not a loss."""
+        rows = _rising(start=1.02, step=0.01, n=40)
+        self._record(planned_at=rows[-1]["time"])
+        tracker.update_tracked({"EURUSD": rows})
+        out = tracker.summary()
+        self.assertEqual(out["plans"][-1]["status"], "open")
+        self.assertEqual(out["resolved"], 0)
+
+    def test_a_record_without_an_epoch_keeps_the_old_behaviour(self):
+        """Honest fallback: no time recorded, so no cut can be made."""
+        rows = _rising(start=1.02, step=0.01, n=40)
+        self._record(planned_at=None)
+        tracker.update_tracked({"EURUSD": rows})
+        self.assertEqual(tracker.summary()["plans"][-1]["result"], "target hit")
+
+    def test_a_bearish_plan_is_held_to_the_same_window(self):
+        rows = _falling(start=1.02, step=0.01, n=40)
+        rows[0] = dict(rows[0], high=1.06)         # through the target, but in the past
+        plan = {"symbol": "EURUSD", "bias": "bearish", "entry": 1.02,
+                "stop": 1.05, "target": 0.99, "reasons": [], "warnings": [],
+                "planned_at": rows[1]["time"]}
+        tracker.record_plan(plan)
+        tracker.update_tracked({"EURUSD": rows})
+        self.assertEqual(tracker.summary()["plans"][-1]["result"], "target hit")

@@ -261,6 +261,13 @@ def market_plan(parameters: dict, player=None, **_context) -> str:
     plan["risk"] = risk_report(plan,
                                equity=params.get("account_equity"),
                                risk_percent=float(params.get("risk_percent") or 1.0))
+    # The epoch the call was formed at. The tracker grades only bars after this:
+    # a plan built on the last bar of a rising chart must not be marked stopped
+    # out by the dip that came before the call.
+    try:
+        plan["planned_at"] = int(rows[-1].get("time") or 0) if rows else None
+    except (TypeError, ValueError):
+        plan["planned_at"] = None
     # Recorded before any optional display work, so a chart failure can never
     # cost the user the record of what was called.
     record = record_plan(plan)
