@@ -799,6 +799,12 @@ def format_plan(plan: dict) -> str:
     if plan.get("warnings"):
         lines.append("Watch:")
         lines += [f"  - {w}" for w in plan["warnings"]]
+    if plan.get("source"):
+        lines.append(f"Chart source: {plan['source']}")
+        if str(plan.get("source", "")).casefold().startswith("stooq"):
+            lines.append("  (stooq.com serves this instrument because Deriv carries no "
+                         "listing for it and TradingView's public scanner does not "
+                         "serve indices. Same maths, different vendor.)")
     lines.append("This is a hypothesis from public data, not financial advice.")
     return "\n".join(lines)
 

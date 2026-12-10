@@ -416,6 +416,21 @@ def test_schema():
     check("a count budget bites", len(schema.budget(decls, max_tools=1)) == 1)
     check("a size budget bites",
           schema.payload_size(schema.budget(decls, max_chars=200)) <= 400)
+    # Both limits mean "at most", so both must be able to bite. The character
+    # budget filled the list and the count was never applied afterwards, so a
+    # size limit that always came first silently pinned the count: max_tools=29
+    # kept the same 14 tools as max_tools=14.
+    small = schema.budget(decls, max_tools=1, max_chars=999_999)
+    check("a count budget still bites when the size budget is generous",
+          len(small) == 1, str(len(small)))
+    only_chars = schema.budget(decls, max_tools=999, max_chars=200)
+    only_count = schema.budget(decls, max_tools=999)
+    check("a size budget alone still limits",
+          len(only_chars) < len(only_count),
+          f"{len(only_chars)} vs {len(only_count)}")
+    both = schema.budget(decls, max_tools=len(decls), max_chars=200)
+    check("with both limits the smaller result wins",
+          len(both) == len(only_chars), f"{len(both)} vs {len(only_chars)}")
     check("prompt mode lists the tools",
           "open_app(" in schema.to_prompt(decls))
     check("an invented tool name is not a call",

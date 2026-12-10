@@ -36,9 +36,10 @@ TOOL = {
     "description": (
         "Use when the user says switch to trading mode, start market monitoring, or exit/stop trading mode. "
         "Starting runs an automatic first scan over all Forex and synthetic-index instruments identified by Deriv's public active-symbol catalogue, "
-        "then repeats at the requested interval (default 15 minutes; allowed 5–60). The dashboard includes trend/volatility regimes, synthetic return fingerprints, gap checks, and exploratory aligned correlations/lead-lag associations; none imply causation. It gives an initial spoken summary and later summaries when market-state aggregates change. Stocks are not included in this version. "
-        "The scanner is a deterministic quant summary of completed 1-hour candles using SMA20/SMA50 structure, RSI14 and ATR14. It is descriptive, not predictive, "
-        "not financial advice, and not a trade signal. It uses Deriv public read-only data only: no account authorization, proposals, order placement, or trade management. "
+        "then repeats at the requested interval (default 15 minutes; allowed 5–60). The dashboard includes trend/volatility regimes, synthetic return fingerprints, gap checks, and exploratory aligned correlations/lead-lag associations; none imply causation. It gives an initial spoken summary and later summaries when market-state aggregates change. "
+        "The scanner is a deterministic quant summary of completed 1-hour candles (SMA20/SMA50 structure, RSI14, ATR14). It is descriptive, not predictive, not financial advice, and not a trade signal. "
+        "Its directional reads use the same institutional layer as market_plan — market structure, order blocks, fair-value gaps, liquidity pools, order-flow proxy, sentiment — so a scan speaks the same language as a plan. "
+        "It uses Deriv public read-only data only: no account authorization, proposals, order placement, or trade management. "
         "For a directional call with entry, stop and target, use the market_plan tool instead of this one; this tool only surveys conditions. "
         "Use operation=status to report whether monitoring is active, and operation=stop when the user exits trading mode."
     ),

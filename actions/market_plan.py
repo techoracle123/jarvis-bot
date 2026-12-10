@@ -87,6 +87,11 @@ def _format_report(plan: dict, market: dict, headlines=None) -> str:
     )
     if plan.get("source_note"):
         lines.append(plan["source_note"] + ".")
+    if plan.get("source") == "stooq.com":
+        # Deriv carries no listing for it and TradingView's public scanner does
+        # not serve indices at all, so say why the vendor changed.
+        lines.append("stooq.com supplied this chart, because Deriv has no listing for it "
+                     "and TradingView's public scanner does not serve indices.")
     lines.append(
         "Layers: ICT structure (swings/BOS/CHoCH), SMC (order blocks, fair value gaps, liquidity, "
         "premium/discount), momentum (EMA/RSI/MACD), order-flow proxy, headline keywords, and official "

@@ -372,3 +372,25 @@ class PrecisionTests(unittest.TestCase):
     def test_a_fx_pair_without_a_pip_size_keeps_five(self):
         plan = ti.build_trade_plan("EURUSD", _uptrend())
         self.assertEqual(plan["entry"], round(plan["entry"], 5))
+
+
+class ChartSourceAttributionTests(unittest.TestCase):
+    """Never let one vendor's chart pass as another's."""
+
+    def test_a_deriv_plan_names_deriv(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend())
+        plan.setdefault("source", "Deriv public feed")
+        text = ti.format_plan(plan)
+        self.assertIn("Chart source: Deriv public feed", text)
+
+    def test_a_stooq_plan_says_why_stooq(self):
+        plan = ti.build_trade_plan("DAX", PrecisionTests()._index_trend())
+        plan["source"] = "stooq.com"
+        text = ti.format_plan(plan)
+        self.assertIn("Chart source: stooq.com", text)
+        self.assertIn("TradingView's public scanner does not serve indices", text)
+
+    def test_an_undetermined_plan_is_never_attributed_to_a_vendor(self):
+        plan = ti.build_trade_plan("EURUSD", _uptrend()[:5])
+        plan["source"] = "stooq.com"
+        self.assertNotIn("Chart source", ti.format_plan(plan))

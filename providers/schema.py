@@ -339,8 +339,6 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
     kept: list[tuple[int, Any]] = []
     used = 0
     for i, _d in sorted(enumerate(decls), key=sort_key):
-        if max_tools and len(kept) >= max_tools:
-            break
         candidate = compacted[i]
         cost = payload_size([candidate])
         if max_chars and kept and used + cost > max_chars:
@@ -350,6 +348,14 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
             continue
         kept.append((i, candidate))
         used += cost
+    # The character budget fills the list; the tool count trims it. Both limits
+    # are "at most", so both must be able to bite — and the count must not be
+    # swallowed by the characters. `max_tool_chars` was set to 12000 against
+    # ~45000 characters of declarations, so the char limit always came first,
+    # and max_tools=29 kept 14 tools instead of 29. A user raising the tool
+    # count in the panel to give a small model more of the registry got nothing.
+    if max_tools:
+        kept = kept[:max_tools]
 
     return [d for _, d in sorted(kept, key=lambda t: t[0])]
 
