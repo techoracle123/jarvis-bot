@@ -300,6 +300,109 @@ def summary(*, limit: int = 200) -> dict:
     }
 
 
+def analytics(*, limit: int = 200) -> dict:
+    """Expectancy and shape, not just a hit count.
+
+    A hit rate alone is uninterpretable: 40% of 3:1 is excellent and 40% of
+    1:0.5 is ruin. Expectancy in risk units is the number that decides, and the
+    win/loss averages show whether the hits are the ones the plan asked for.
+    """
+    with _LOCK:
+        plans = _read_all()["plans"][-limit:]
+    resolved = [p for p in plans if p.get("status") == "resolved" and p.get("outcome")]
+    wins = [p for p in resolved if p.get("outcome") == "target hit"]
+    losses = [p for p in resolved if p.get("outcome") == "stop hit"]
+
+    def _units(items):
+        return [float(p.get("realised_risk_units") or 0.0) for p in items]
+
+    win_units, loss_units = _units(wins), _units(losses)
+    gross_win = sum(win_units)
+    gross_loss = abs(sum(loss_units))
+    # Streaks over the RECORD ORDER, oldest first, so the run the user remembers
+    # is the one reported.
+    ordered = [p for p in plans if p.get("status") == "resolved" and p.get("outcome")]
+    best_win_streak = current_win = 0
+    worst_loss_streak = current_loss = 0
+    for plan in ordered:
+        if plan.get("outcome") == "target hit":
+            current_win += 1
+            current_loss = 0
+            best_win_streak = max(best_win_streak, current_win)
+        else:
+            current_loss += 1
+            current_win = 0
+            worst_loss_streak = max(worst_loss_streak, current_loss)
+
+    by_symbol: dict[str, dict] = {}
+    for plan in resolved:
+        key = canon_symbol(plan.get("symbol"))
+        row = by_symbol.setdefault(key, {"symbol": key, "resolved": 0, "targets_hit": 0,
+                                         "stops_hit": 0, "net_risk_units": 0.0})
+        row["resolved"] += 1
+        row["targets_hit"] += 1 if plan.get("outcome") == "target hit" else 0
+        row["stops_hit"] += 1 if plan.get("outcome") == "stop hit" else 0
+        row["net_risk_units"] += float(plan.get("realised_risk_units") or 0.0)
+    for row in by_symbol.values():
+        row["net_risk_units"] = round(row["net_risk_units"], 4)
+        row["hit_rate"] = round(row["targets_hit"] / row["resolved"], 3) if row["resolved"] else None
+
+    net = sum(win_units) + sum(loss_units)
+    return {
+        "resolved": len(resolved),
+        "targets_hit": len(wins),
+        "stops_hit": len(losses),
+        "expectancy": round(net / len(resolved), 4) if resolved else None,
+        "avg_win_risk_units": round(gross_win / len(wins), 4) if wins else None,
+        "avg_loss_risk_units": round(sum(loss_units) / len(losses), 4) if losses else None,
+        "profit_factor": round(gross_win / gross_loss, 3) if gross_loss else None,
+        "best_win_streak": best_win_streak,
+        "worst_loss_streak": worst_loss_streak,
+        "by_symbol": sorted(by_symbol.values(), key=lambda r: r["net_risk_units"], reverse=True),
+    }
+
+
+def format_analytics() -> str:
+    """The expectancy block, with its sample size attached."""
+    out = analytics()
+    if not out["resolved"]:
+        return ("No resolved prediction yet, so there is no expectancy to report. "
+                "A expectancy from zero trades is not a number.")
+    lines = [
+        f"EXPECTANCY — {out['resolved']} resolved predictions",
+        f"Expectancy {out['expectancy']:+} risk units per plan.",
+    ]
+    # Either side can be absent: a sample of only winners is not a licence to
+    # print a phantom average loss, and a run of only losers must not crash.
+    win, loss = out["avg_win_risk_units"], out["avg_loss_risk_units"]
+    parts = []
+    if win is not None:
+        parts.append(f"average win {win:+} risk units")
+    if loss is not None:
+        parts.append(f"average loss {loss:+} risk units")
+    if parts:
+        lines.append(f"Average: {' · '.join(parts)}.")
+        if loss is None:
+            lines.append("Average loss: none in this sample.")
+    if out["profit_factor"] is not None:
+        lines.append(f"Profit factor {out['profit_factor']} (gross wins ÷ gross losses).")
+    else:
+        lines.append("Profit factor: no losing plan yet, so it is undefined rather than infinite.")
+    lines.append(f"Longest winning run {out['best_win_streak']} · longest losing run "
+                 f"{out['worst_loss_streak']}.")
+    if out["by_symbol"]:
+        lines.append("")
+        lines.append("BY INSTRUMENT:")
+        for row in out["by_symbol"][:6]:
+            rate = f"{row['hit_rate'] * 100:.0f}%" if row["hit_rate"] is not None else "n/a"
+            lines.append(f"  {row['symbol']}: {row['resolved']} resolved · {rate} · "
+                         f"{row['net_risk_units']:+} units")
+    lines.append("")
+    lines.append("Expectancy over a handful of trades is noise. It becomes a fact "
+                 "only as the sample grows, and it never predicts the next trade.")
+    return "\n".join(lines)
+
+
 def format_summary() -> str:
     """A compact, honest spoken-and-shown report of the tracker."""
     out = summary()

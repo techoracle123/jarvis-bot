@@ -90,6 +90,7 @@ CORE_TOOLS: tuple[str, ...] = (
     "market_assistant",
     "market_plan",
     "market_plan_status",
+    "market_analytics",
     "market_view",
     "trading_mode",
     "strategy_backtest",

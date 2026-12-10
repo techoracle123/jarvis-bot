@@ -179,13 +179,28 @@ def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:
     return fn(parameters=parameters, **kwargs)
 
 
+# Tool declarations are named TOOL, TOOL_<NAME>. A fixed allow-list of names
+# silently dropped declarations (a TOOL_ANALYTICS was invisible to the loader),
+# so match the prefix instead. Only module-level *dicts* qualify — the handler
+# functions (TOOL_STATUS handlers are plain defs) and everything imported from
+# another module are ignored.
+_TOOL_PREFIX = "TOOL"
+_TOOL_RE = re.compile(r"^TOOL(?:_[A-Z0-9_]+)?$")
+
+
 def _tool_dicts(module) -> list[dict]:
-    """Every tool declaration a module exposes: TOOL, TOOL_STATUS, TOOL_CLEAR, TOOL_VIEW."""
+    """Every tool declaration a module defines at module level.
+
+    A declaration is a module-level dict whose name is TOOL or TOOL_<NAME>.
+    Names are checked on the module's own namespace, so a dict imported from a
+    sibling module is never re-registered under this one.
+    """
     found = []
-    for name in ("TOOL", "TOOL_STATUS", "TOOL_CLEAR", "TOOL_VIEW"):
-        tool = getattr(module, name, None)
-        if isinstance(tool, dict):
-            found.append(tool)
+    for name, value in sorted(getattr(module, "__dict__", {}).items()):
+        # Only a module-level *dict* named TOOL / TOOL_<NAME> is a declaration.
+        # Functions are handlers, and a name like `tool` or `TOOLS` is not one.
+        if _TOOL_RE.match(name) and isinstance(value, dict):
+            found.append(value)
     return found
 
 

@@ -23,11 +23,23 @@ from trading.intelligence import (
     format_signal,
     signal_note,
 )
+from trading.confluence import (
+    confluence,
+    describe_confluence,
+    geometry_backtest,
+    higher_timeframe,
+    session_read,
+)
 from trading.market_data import MarketDataError
 from trading.plan_chart import write_plan_chart
+from trading.sizing import risk_report
 from trading.tracker import record_plan
 
 _SUPPORTED_TIMEFRAMES = ("5m", "15m", "30m", "1h", "4h", "1d")
+
+# Conviction ranks, so a cap from another layer can be applied as a comparison
+# rather than as a string test that breaks the day a new level is added.
+_CONVICTION_RANK = {"none": 0, "low": 1, "moderate": 2, "high": 3}
 _MAX_BARS = 500
 
 
@@ -85,6 +97,31 @@ def _format_report(plan: dict, market: dict, headlines=None) -> str:
         f"Concepts: {len(blocks)} order block(s), {len(gaps)} fair value gap(s), "
         f"{len(pools)} liquidity pool(s) detected in the sample."
     )
+    session = plan.get("session") or {}
+    if session.get("note"):
+        lines.append("")
+        lines.append(f"Session: {session['note']}.")
+    confluence_read = plan.get("confluence") or {}
+    line = describe_confluence(confluence_read)
+    if line:
+        lines.append(line)
+    geometry = plan.get("geometry") or {}
+    if geometry.get("samples"):
+        rate = geometry.get("rate")
+        shown = f"{rate * 100:.0f}%" if rate is not None else "n/a"
+        lines.append(
+            f"Geometry sample: {shown} of {geometry['samples']} hypothetical entries "
+            f"reached the target before the stop inside {geometry.get('horizon')} bars "
+            f"(stop at {geometry.get('stop_atr')}×ATR). {geometry.get('note')}."
+        )
+    elif geometry.get("note"):
+        # A sample of zero entries is a measurement that could not be taken, not
+        # a 0% success rate. Say which it is.
+        lines.append(f"Geometry sample: {geometry['note']}.")
+    risk = plan.get("risk")
+    if risk:
+        lines.append("")
+        lines.extend(str(risk).splitlines())
     lines.append("")
     lines.append(
         f"Data: {market.get('display_name') or market.get('symbol')} · {market.get('timeframe')} · "
@@ -182,6 +219,48 @@ def market_plan(parameters: dict, player=None, **_context) -> str:
             "history came from the Deriv feed: TradingView's public endpoints expose a "
             "technical screen, not account-free historical candles"
         )
+
+    # ── The three reads a single chart cannot give ────────────────────────────
+    # Each is opt-out-able only by the data failing, never silently: a read that
+    # could not be made is recorded as such, so the report can say so.
+    plan["session"] = session_read(rows)
+
+    higher = higher_timeframe(timeframe)
+    if higher:
+        try:
+            htf_market = feed.history(requested, higher, bars)
+            htf_rows = list(htf_market.get("candles") or [])
+            if htf_rows and granularity and int(htf_rows[-1].get("epoch") or 0) + \
+                    int(htf_market.get("granularity") or 0) > received:
+                htf_rows = htf_rows[:-1]
+            plan["confluence"] = confluence(plan, htf_rows, timeframe=higher)
+        except Exception as exc:
+            plan["confluence"] = {"timeframe": higher, "bias": "unknown",
+                                  "agrees": None,
+                                  "note": f"higher timeframe could not be read ({type(exc).__name__})"}
+    else:
+        plan["confluence"] = {"timeframe": "", "bias": None, "agrees": None,
+                              "note": "this is the highest timeframe in the ladder"}
+
+    # A higher timeframe that disagrees caps conviction. It never changes the
+    # direction or the levels: it says the edge is smaller, not that it is
+    # reversed.
+    cap = (plan.get("confluence") or {}).get("cap")
+    if cap and _CONVICTION_RANK.get(str(plan.get("conviction")), 0) > _CONVICTION_RANK.get(cap, 9):
+        plan["conviction"] = cap
+        plan["reasons"].append(f"conviction capped at {cap}: the higher timeframe disagrees")
+
+    try:
+        plan["geometry"] = geometry_backtest(
+            rows, float(plan.get("risk_reward") or 2.0),
+            direction=str(plan.get("bias") or "bullish"))
+    except Exception as exc:
+        plan["geometry"] = {"samples": 0, "rate": None,
+                            "note": f"geometry sample could not be built ({type(exc).__name__})"}
+
+    plan["risk"] = risk_report(plan,
+                               equity=params.get("account_equity"),
+                               risk_percent=float(params.get("risk_percent") or 1.0))
     # Recorded before any optional display work, so a chart failure can never
     # cost the user the record of what was called.
     record = record_plan(plan)
@@ -224,9 +303,11 @@ TOOL = {
         "MACD), a candle-based order-flow proxy, optional headline keywords, and official economic-calendar "
         "event risk for the pair's currencies (a warning and a conviction cap, never a direction). Always give entry, stop and "
         "target levels with the reasons, and state conviction and which layers disagreed. A flat market is a "
-        "valid answer: say 'no trade' instead of inventing a direction. The plan is recorded in the prediction "
-        "tracker so it can be graded later. Read-only: no account, no order, no trade management. Never claim "
-        "certainty or imply the plan will be right."
+        "valid answer: say 'no trade' instead of inventing a direction. It also reads the higher timeframe "
+        "(a disagreement caps conviction rather than reversing the plan), the current trading session, and a "
+        "sample of the stop/target geometry — which is a description of the geometry, never a hit rate for the "
+        "signal. The plan is recorded in the prediction tracker so it can be graded later. Read-only: no "
+        "account, no order, no trade management. Never claim certainty or imply the plan will be right."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -238,6 +319,12 @@ TOOL = {
             "include_headlines": {"type": "BOOLEAN", "description": "Include headline keyword sentiment. Default false."},
             "include_fundamentals": {"type": "BOOLEAN",
                                      "description": "Include official economic-calendar event risk. Default true."},
+            "account_equity": {"type": "NUMBER",
+                               "description": "Optional account equity, to derive a position size from the stop. "
+                                              "Omit it and no size is computed — an invented account size is worse than none."},
+            "risk_percent": {"type": "NUMBER",
+                             "description": "Optional percentage of equity to risk on this plan, default 1.0. "
+                                            "Only used with account_equity."},
         },
         "required": ["symbol"],
     },

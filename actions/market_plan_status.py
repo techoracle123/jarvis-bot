@@ -100,6 +100,35 @@ TOOL = {
 }
 
 
+def market_analytics(parameters: dict, player=None, **_context) -> str:
+    """Expectancy and shape across everything the tracker has resolved."""
+    from trading.tracker import format_analytics
+    text = format_analytics()
+    if player:
+        try:
+            player.show_content("PREDICTION EXPECTANCY", text)
+            player.write_log("SYS: Prediction expectancy reported; read-only.")
+        except Exception:
+            pass
+    return text
+
+
+TOOL_ANALYTICS = {
+    "name": "market_analytics",
+    "tier": "core",
+    "brief": "Report the expectancy and win/loss shape of every resolved prediction.",
+    "description": (
+        "Use when the user asks whether the predictions are actually making money, what the expectancy is, "
+        "the profit factor, the average win versus the average loss, the longest run, or how a particular "
+        "instrument has done. Reports expectancy in risk units, profit factor, average win/loss, streaks and "
+        "a per-instrument breakdown — each with its sample size. Never present a hit rate without the sample "
+        "size, and never describe expectancy from a handful of trades as a fact. Read-only."
+    ),
+    "parameters": {"type": "OBJECT", "properties": {}, "required": []},
+    "handler": market_analytics,
+}
+
+
 TOOL_CLEAR = {
     "name": "market_plan_clear",
     "tier": "core",

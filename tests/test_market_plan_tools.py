@@ -48,15 +48,17 @@ class MarketPlanToolTests(unittest.TestCase):
         self.assertIn("too few", out)
 
     def test_unsupported_timeframe_falls_back_to_1h(self):
-        seen = {}
+        """The PLAN's chart falls back to 1h; the higher timeframe is a second call."""
+        seen = []
 
         def fake_history(symbol, timeframe="1h", bars=200):
-            seen["timeframe"] = timeframe
+            seen.append(timeframe)
             return _market()
 
         with mock.patch.object(market_plan.MarketFeed, "history", side_effect=fake_history):
-            market_plan.market_plan({"symbol": "EURUSD", "timeframe": "7m"})
-        self.assertEqual(seen["timeframe"], "1h")
+            out = market_plan.market_plan({"symbol": "EURUSD", "timeframe": "7m"})
+        self.assertEqual(seen[0], "1h")
+        self.assertIn("1h", out)
 
     def test_risk_reward_is_clamped_to_the_supported_range(self):
         with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
