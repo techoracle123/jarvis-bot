@@ -211,11 +211,21 @@ class DerivPublicData:
         # Historical candles and the current quote are independent public reads.
         # Fetch them concurrently after resolving the symbol to remove one full
         # network round-trip from every chart request.
+        #
+        # The quote is OPTIONAL. A market whose tick stream is unavailable (a
+        # closed instrument, a synthetic that does not stream ticks) still has
+        # perfectly good history, and failing the quote used to discard the
+        # whole row — which is how a scan reported 40 of 81 instruments as
+        # "unavailable" when 40 of them simply had no live tick.
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="market-data") as pool:
             candles_future = pool.submit(self.candles_resolved, symbol, display, timeframe, bars)
             quote_future = pool.submit(self.quote, symbol)
             result = candles_future.result()
-            result["quote"] = quote_future.result()
+            try:
+                result["quote"] = quote_future.result()
+            except Exception as exc:
+                result["quote"] = {}
+                result["quote_error"] = f"{type(exc).__name__}"
         result["received_epoch"] = time.time()
         return result
 

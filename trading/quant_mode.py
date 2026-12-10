@@ -108,6 +108,9 @@ def _scan_once(provider: DerivPublicData, stop_event: threading.Event) -> tuple[
                     results.append({
                         "symbol": item["symbol"], "name": item["display_name"],
                         "kind": item["kind"], "error": type(exc).__name__,
+                        # The reason, not just the class: "40 failed" is not
+                        # actionable, "38 had no live tick" is.
+                        "error_detail": str(exc)[:160],
                     })
                 if stop_event.is_set():
                     break
@@ -182,8 +185,22 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
          f"mixed/range/insufficient {counts['mixed']} · elevated-volatility profiles {elevated_vol}"),
         (f"Regimes: uptrend {regimes['uptrend structure']} · downtrend {regimes['downtrend structure']} · "
          f"mixed/range {regimes['mixed/range structure']}"),
-        "",
     ]
+    if failed:
+        # "40 failed" is not actionable. Group the reasons so the user can see
+        # whether the feed is down, the symbols are wrong, or the market is shut.
+        reasons: dict[str, int] = {}
+        for row in results:
+            if not row.get("error"):
+                continue
+            detail = str(row.get("error_detail") or "").strip()
+            key = f"{row['error']}" + (f" — {detail[:90]}" if detail else "")
+            reasons[key] = reasons.get(key, 0) + 1
+        ordered = sorted(reasons.items(), key=lambda item: item[1], reverse=True)
+        lines.append("Failures: " + " · ".join(f"{count} × {key}" for key, count in ordered))
+        lines.append("")
+    else:
+        lines.append("")
     for kind in ("forex", "synthetic"):
         group = [row for row in results if row.get("kind") == kind]
         lines.append("FOREX" if kind == "forex" else "SYNTHETIC INDICES")

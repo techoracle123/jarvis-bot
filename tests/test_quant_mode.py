@@ -77,6 +77,19 @@ class QuantModeTests(unittest.TestCase):
         self.assertIsNotNone(signature[-1])
         self.assertEqual(signature[-1][1], "bullish")
 
+    def test_dashboard_groups_failure_reasons_instead_of_just_counting(self):
+        results = [
+            {"symbol": "a", "name": "A", "kind": "forex", "bias": "bullish structure",
+             "error": "MarketDataError", "error_detail": "Deriv did not respond"},
+            {"symbol": "b", "name": "B", "kind": "forex", "bias": "bullish structure",
+             "error": "MarketDataError", "error_detail": "Deriv did not respond"},
+            {"symbol": "c", "name": "C", "kind": "synthetic", "bias": "bearish structure",
+             "error": "ValueError", "error_detail": "Invalid granularity"},
+        ]
+        text, _voice, _signature = quant_mode._render_dashboard(results, 3, 3, 15)
+        self.assertIn("Failures: 2 × MarketDataError — Deriv did not respond", text)
+        self.assertIn("1 × ValueError — Invalid granularity", text)
+
     def test_ranked_plans_are_strongest_first(self):
         results = [
             {"symbol": "weak", "name": "Weak", "kind": "forex", "_candles": _chop()},
