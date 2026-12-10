@@ -47,6 +47,24 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if not value:
         return None
 
+    exact = {
+        "switch to trading mode": "trading_overview",
+        "show trading research": "trading_research",
+        "show trading backtests": "trading_backtests",
+        "show paper trading review": "trading_paper",
+        "exit trading mode": "trading_exit",
+        "start classroom recap": "start_listen_notes",
+        "show classroom recap": "show_listen_notes",
+        "clear classroom recap": "clear_listen_notes",
+        "enter listen-only mode": "listen_only_on",
+        "exit listen-only mode": "resume_output",
+        "enter listen only mode": "listen_only_on",
+        "exit listen only mode": "resume_output",
+        "switch to teaching mode": "teaching_mode_on",
+    }
+    if action := exact.get(value.rstrip(".!?")):
+        return VoiceCommand(action)
+
     if re.match(r"^(?:unmute (?:the )?(?:mic|microphone)|resume listening|start listening again|listen again)\b", value):
         return VoiceCommand("unmute_mic")
 

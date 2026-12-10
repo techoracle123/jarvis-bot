@@ -905,7 +905,7 @@ class AudioDeviceOverlay(_HudOverlay):
                              "output", get_output_device())
 
         config = load_api_keys()
-        self._initial_sensitivity = str(config.get("barge_in_sensitivity") or "balanced")
+        self._initial_sensitivity = str(config.get("barge_in_sensitivity") or "fast")
         cap = QLabel("VOICE INTERRUPT SENSITIVITY")
         cap.setFont(hud_font(8))
         cap.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")

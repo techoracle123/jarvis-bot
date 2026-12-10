@@ -106,6 +106,8 @@ class MainWindow(QMainWindow):
     _listen_mode_sig = pyqtSignal(bool)
     _teaching_mode_sig = pyqtSignal(bool)
     _caption_sig    = pyqtSignal(str, str)
+    _classroom_recap_sig = pyqtSignal(str)
+    _trading_page_sig = pyqtSignal(str)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
@@ -395,6 +397,24 @@ class MainWindow(QMainWindow):
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
+        self._trading_panel = QWidget()
+        trading_layout = QVBoxLayout(self._trading_panel)
+        self._trading_title = QLabel()
+        self._trading_label = QLabel()
+        self._trading_text = QLabel()
+        self._trading_text.setWordWrap(True)
+        for label in (self._trading_title, self._trading_label, self._trading_text):
+            trading_layout.addWidget(label)
+        trading_nav = QHBoxLayout()
+        for page, title in (("overview", "Overview"), ("research", "Research"),
+                            ("backtests", "Backtests"), ("paper", "Paper review"), ("exit", "Back to HUD")):
+            button = QPushButton(title)
+            button.clicked.connect(lambda _checked, key=page: self._show_trading_page(key))
+            trading_nav.addWidget(button)
+        trading_layout.addLayout(trading_nav)
+        trading_layout.addStretch()
+        self._hud_cam_stack.addWidget(self._trading_panel)
+
 
         self._center_split = QSplitter(Qt.Orientation.Vertical)
         self._center_split.setHandleWidth(10)
@@ -457,6 +477,8 @@ class MainWindow(QMainWindow):
         self._teaching_mode_sig.connect(self._set_teaching_mode_visual)
         self._caption_sig.connect(self._show_live_caption)
         self._content_sig.connect(self._show_content)
+        self._classroom_recap_sig.connect(self._show_classroom_recap)
+        self._trading_page_sig.connect(self._show_trading_page)
         self._market_chart_sig.connect(self._show_market_chart)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -1236,14 +1258,9 @@ class MainWindow(QMainWindow):
         if self._floating_face is not None and self._floating_face.isVisible():
             self._floating_face.hide()
             return
-        avatar = getattr(self.hud, "_avatar", None)
-        if avatar is None:
-            QMessageBox.information(self, "Floating face unavailable",
-                                    "Adesuwa's face renderer did not load in this session.")
-            return
         if self._floating_face is None:
             from gui.floating_face import FloatingFaceWindow
-            self._floating_face = FloatingFaceWindow(avatar, parent=None)
+            self._floating_face = FloatingFaceWindow(self.hud, parent=None)
             self._floating_face.visibility_changed.connect(self._refresh_float_face_button)
             self._floating_face.mute_clicked.connect(self._toggle_mute)
             self._floating_face.quiet_clicked.connect(self._request_listen_only_toggle)
@@ -1276,7 +1293,7 @@ class MainWindow(QMainWindow):
             self._listen_mode_btn.setText("RESUME VOICE" if enabled else "QUIET LISTEN")
             self._listen_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
             self._listen_mode_btn.setToolTip(
-                "Silent listening is active; click to resume replies." if enabled
+                "Silent listening is active. Speech is still processed by your configured provider. Click to resume replies." if enabled
                 else "Toggle silent listening; click again to resume spoken replies."
             )
 
@@ -2145,6 +2162,26 @@ class MainWindow(QMainWindow):
         new[0] = max(total - want, 120)
         new[idx] = want
         split.setSizes(new)
+
+    def _show_classroom_recap(self, text):
+        if text:
+            self._show_content("Temporary classroom excerpts", text)
+        elif self._content_title_lbl.text() == "TEMPORARY CLASSROOM EXCERPTS":
+            self._content_display.clear()
+            self._content_panel.hide()
+
+    def _show_trading_page(self, page: str):
+        from core.trading_workspace import PAGES
+
+        if page == "exit":
+            if self._hud_cam_stack.currentWidget() is self._trading_panel:
+                self._hud_cam_stack.setCurrentWidget(self.hud)
+            return
+        title, label, text = PAGES[page]
+        self._trading_title.setText(title)
+        self._trading_label.setText(label)
+        self._trading_text.setText(text)
+        self._hud_cam_stack.setCurrentWidget(self._trading_panel)
 
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""

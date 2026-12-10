@@ -135,6 +135,7 @@ class PipelineEngine:
         # main.py already built for the Live session — same prompt, same tools,
         # same identity, same memory. Nothing is composed twice.
         self._system = ""
+        self.mode_instruction = ""
         self._tools: Optional[list] = None
         self._declarations: list = []
         if config is not None:
@@ -220,7 +221,8 @@ class PipelineEngine:
 
     # ── history ──────────────────────────────────────────────────────────────
     def _messages(self) -> list[dict]:
-        msgs = [{"role": "system", "content": self._system}] if self._system else []
+        system = "\n\n".join(part for part in (self._system, self.mode_instruction) if part)
+        msgs = [{"role": "system", "content": system}] if system else []
         return msgs + self._trimmed()
 
     def _trimmed(self) -> list[dict]:
@@ -418,6 +420,10 @@ class PipelineEngine:
         """
         if self._gen and not self._gen.done():
             self._gen.cancel()
+        self._followup = False
+        # Cancellation itself emits no end event. Queue one before any next
+        # microphone turn, or playback suppression lasts through that answer.
+        self._queue.put_nowait(Msg.turn_end())
 
     # ── generation ───────────────────────────────────────────────────────────
     def _queue_generation(self) -> None:
@@ -778,6 +784,9 @@ class PipelineEngine:
             self._report("speech recognition", self._stt, e)
             return ""
         self._timing["stt"] = time.monotonic() - t0
+        consume = getattr(self, "consume_transcript", None)
+        if text and consume is not None and consume(text):
+            return ""
         if text:
             # THIS is what the user said, and the only thing that should reach
             # the activity log as "You:". Emitted here rather than in

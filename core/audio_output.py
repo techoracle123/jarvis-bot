@@ -18,3 +18,24 @@ def abort_and_restart(stream) -> bool:
         return True
     except Exception:
         return False
+
+
+def prioritize_speech(queue, frames) -> tuple[int, int]:
+    """Replace stale mic backlog with confirmed onset, on the asyncio loop."""
+    from asyncio import QueueEmpty, QueueFull
+
+    discarded = accepted = 0
+    while True:
+        try:
+            queue.get_nowait()
+            queue.task_done()
+            discarded += 1
+        except QueueEmpty:
+            break
+    for frame in frames:
+        try:
+            queue.put_nowait({'data': frame, 'mime_type': 'audio/pcm'})
+            accepted += 1
+        except QueueFull:
+            break
+    return discarded, accepted

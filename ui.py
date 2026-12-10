@@ -319,6 +319,15 @@ class JarvisUI:
         while not self._win._ready:
             time.sleep(0.1)
 
+    def show_classroom_recap(self, text: str):
+        self._win._classroom_recap_sig.emit(text[:4300] or "No excerpts available.")
+
+    def clear_classroom_recap(self):
+        self._win._classroom_recap_sig.emit("")
+
+    def show_trading_page(self, page: str):
+        self._win._trading_page_sig.emit(page)
+
     def show_content(self, title: str, text: str):
         """Thread-safe: display content in the panel below the HUD."""
         self._win._content_sig.emit(title[:48], text[:4000])

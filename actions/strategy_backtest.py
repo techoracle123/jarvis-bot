@@ -35,6 +35,8 @@ def _format_report(result: dict, market: dict, instrument_kind: str,
         "",
         f"Trades: {result['trade_count']} · Win rate: {win_rate} · Profit factor after configured costs: {factor_text}",
         f"Gross return: {result['gross_return_pct']:+.2f}% · Net after configured flat costs: {result['total_return_pct']:+.2f}% · Max drawdown: {result['max_drawdown_pct']:.2f}%",
+        f"Baseline (same evaluation window): buy and hold {result['benchmark']['buy_hold_net_pct']:+.2f}% net "
+        f"with {result['benchmark']['buy_hold_drawdown_pct']:.2f}% close-mark drawdown; cash 0.00% (no yield).",
         "",
         (f"Configured costs per side (bps): spread {result['cost_assumptions_bps_per_side']['spread_bps']:g}, commission {result['cost_assumptions_bps_per_side']['commission_bps']:g}, slippage {result['cost_assumptions_bps_per_side']['slippage_bps']:g}. "
          if result['costs_included'] else "COSTS NOT INCLUDED: no spread, commission, or slippage estimate was supplied; net equals gross. Financing, liquidity impact, and rejected orders are not modeled. "),

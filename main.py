@@ -86,7 +86,8 @@ from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
-from core.audio_output          import abort_and_restart
+from core.audio_output          import abort_and_restart, prioritize_speech
+from core.listen_notes import ListenNotes
 from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -616,6 +617,7 @@ class JarvisLive:
         self._voice_mute_generation = 0
         self._quiet_until          = 0.0
         self._quiet_turn           = False
+        self._listen_notes = ListenNotes()
         self._listen_only          = False
         try:
             with open(API_CONFIG_PATH, encoding="utf-8") as _cfg_file:
@@ -649,9 +651,9 @@ class JarvisLive:
         self._out_level            = 0.0     # level of the audio being played right now
         try:
             from memory.config_manager import load_api_keys
-            _barge_mode = load_api_keys().get("barge_in_sensitivity", "balanced")
+            _barge_mode = load_api_keys().get("barge_in_sensitivity") or "fast"
         except Exception:
-            _barge_mode = "balanced"
+            _barge_mode = "fast"
         self._echo                 = EchoGuard(sensitivity=_barge_mode)
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
@@ -942,6 +944,8 @@ class JarvisLive:
         # tool that RAN by the screen agent, which only recognises status lines.
         from core import outcome
         parameters = parameters or {}
+        if self._listen_only:
+            return outcome.failed(name, "listen-only mode blocks new tools")
         try:
             if self._action_registry.has(name):
                 return self._action_registry.run(name, parameters,
@@ -1027,7 +1031,7 @@ class JarvisLive:
                 pass
 
     def _routine_ready(self) -> bool:
-        if not getattr(self, "session", None) or not getattr(self, "_loop", None):
+        if self._listen_only or not getattr(self, "session", None) or not getattr(self, "_loop", None):
             return False
         # Locked: nothing is said to whoever sits at the computer by itself.
         if inputlock.held():
@@ -1125,6 +1129,8 @@ class JarvisLive:
             return
 
         async def _say():
+            if self._listen_only:
+                return
             try:
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": instruction}]},
@@ -1279,7 +1285,7 @@ class JarvisLive:
                 getattr(self._dashboard, "_bind_error", "") or "")
 
     def _on_text_command(self, text: str):
-        if not self._loop or not self.session:
+        if self._listen_only or not self._loop or not self.session:
             return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
@@ -1301,6 +1307,8 @@ class JarvisLive:
 
     def set_speaking(self, value: bool):
         with self._speaking_lock:
+            if self._is_speaking == value:
+                return
             self._is_speaking = value
         if value:
             self._tail_until = 0.0
@@ -1561,15 +1569,49 @@ class JarvisLive:
             self.ui.set_muted(False, "Voice command.", source="voice")
             return
 
+        if command.action.startswith("trading_"):
+            if not self._listen_only:
+                self.ui.show_trading_page(command.action.removeprefix("trading_"))
+            return
+
+        if command.action == "clear_listen_notes":
+            self._listen_notes.clear()
+            self.ui.clear_classroom_recap()
+            self.ui.write_log("SYS: Classroom recap cleared and capture stopped.")
+            return
+
+        if command.action == "start_listen_notes":
+            if self._listen_only:
+                self._listen_notes.start()
+                if self._loop:
+                    self.ui.clear_classroom_recap()
+                    self._loop.call_later(300, self._expire_classroom_recap)
+                self.ui.write_log("SYS: Capturing up to 12 excerpts in RAM for five minutes.")
+            else:
+                self.ui.write_log("SYS: Enter listen-only mode before starting a classroom recap.")
+            return
+
+        if command.action == "show_listen_notes":
+            self.ui.show_classroom_recap(self._listen_notes.recap())
+            return
+
         if command.action == "listen_only_on":
             self._listen_only = True
             self._quiet_turn = True
             self._silence_playback()
             self.ui.set_listen_only_mode(True)
+            if self._engine is None:
+                route = "Microphone audio is sent to Gemini Live."
+            else:
+                from memory.config_manager import get_pipeline
+                stt = get_pipeline().get("stt") or "not configured"
+                route = f"Speech is processed by the configured STT provider ({stt}); quiet transcripts bypass the language model."
+            self.ui.write_log("SYS: " + route)
             self.ui.write_log(
                 "SYS: Listen-only mode active. Speech is still processed by the configured "
                 "assistant provider so it can recognize the resume phrase; spoken replies "
-                "and tool actions are suppressed. Say ‘Adesuwa, what's up’ or ‘you can talk now’ to resume."
+                "and tool actions are suppressed. Nothing is added to local conversation memory. "
+                "Say ‘start classroom recap’ to capture temporary excerpts. Say ‘Adesuwa, what's up’ or ‘you can talk now’ to resume."
             )
             return
 
@@ -1578,6 +1620,8 @@ class JarvisLive:
             self._quiet_turn = False
             was_listening_only = self._listen_only
             self._listen_only = False
+            self._listen_notes.clear()
+            self.ui.clear_classroom_recap()
             self.ui.set_listen_only_mode(False)
             self.ui.write_log("SYS: Listen-only mode ended; normal replies resumed." if was_listening_only
                               else "SYS: Audio replies resumed.")
@@ -1585,6 +1629,8 @@ class JarvisLive:
 
         if command.action in {"teaching_mode_on", "teaching_mode_off"}:
             self._teaching_mode = command.action == "teaching_mode_on"
+            if self._teaching_mode and self._listen_only:
+                self._handle_voice_command(VoiceCommand("resume_output"))
             try:
                 from memory.config_manager import update_config
                 update_config(teaching_mode=self._teaching_mode)
@@ -1597,6 +1643,7 @@ class JarvisLive:
                     "Act as a classroom teaching assistant: answer concept questions in plain language, "
                     "define the term first, then give a short example or analogy. Keep spoken answers "
                     "concise and age-neutral; ask a quick check-for-understanding only when useful. "
+                    "After answering, wait for the next question; do not volunteer a follow-up lecture. "
                     "Do not acknowledge this control message."
                 )
                 self.ui.write_log("SYS: Teaching mode is on. Ask Adesuwa a class question naturally.")
@@ -1606,12 +1653,10 @@ class JarvisLive:
                     "Return to the normal personal-assistant style. Do not acknowledge this control message."
                 )
                 self.ui.write_log("SYS: Teaching mode is off.")
-            # Live mode accepts an incomplete text part as context for the next
-            # spoken turn. The local pipeline completes it immediately, so quiet
-            # just that internal control response while preserving the next answer.
             if self._engine is not None:
-                self._quiet_turn = True
-            self._queue_session_control(instruction)
+                self._engine.mode_instruction = instruction
+            else:
+                self._queue_session_control(instruction)
             return
 
         if command.action == "quiet_output":
@@ -1626,19 +1671,34 @@ class JarvisLive:
 
     def _on_voice_barge_in(self, frames: list[bytes]) -> None:
         """Cut speech after the local echo guard confirms a real voice."""
+        if inputlock.held() or self.ui.muted or self._phone_active or (self._ptt_enabled and not self._ptt_held):
+            return
         self._barge_in_pending = True
         self.interrupt()
         q = self.out_queue
         if q is None:
             return
-        for frame in frames:
-            try:
-                q.put_nowait({"data": frame, "mime_type": "audio/pcm"})
-            except Exception:
-                break
+        dropped, retained = prioritize_speech(q, frames)
+        print(f"[Audio] Barge-in: {retained}/{len(frames)} onset frames queued; {dropped} stale frames discarded")
+
+    def _expire_classroom_recap(self):
+        if self._listen_notes.expire() or not self._listen_notes.recap():
+            self.ui.clear_classroom_recap()
+
+    def _handle_pipeline_transcript(self, text: str) -> bool:
+        """Keep quiet speech and controls out of pipeline model history."""
+        command = parse_voice_command(text)
+        if command is not None:
+            self._handle_voice_command(command)
+            return True
+        if self._listen_only:
+            self.ui.set_live_caption("YOU", text)
+            self._listen_notes.add(text)
+            return True
+        return False
 
     def speak(self, text: str):
-        if not self._loop or not self.session:
+        if self._listen_only or not self._loop or not self.session:
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
@@ -2066,6 +2126,7 @@ class JarvisLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
+            self.out_queue.task_done()
             if msg.get("control_text"):
                 await self.session.send_client_content(
                     turns={"role": "user", "parts": [{"text": msg["control_text"]}]},
@@ -2088,6 +2149,19 @@ class JarvisLive:
         print("[ADESUWA] 🎤 Mic started")
         loop = asyncio.get_event_loop()
 
+        dropped_frames = 0
+
+        def enqueue_mic(data):
+            nonlocal dropped_frames
+            if inputlock.held() or self.ui.muted or self._phone_active:
+                return
+            try:
+                self.out_queue.put_nowait({"data": data, "mime_type": "audio/pcm"})
+            except asyncio.QueueFull:
+                dropped_frames += 1
+                if dropped_frames == 1 or dropped_frames % 100 == 0:
+                    print(f"[Audio] Mic sender backlog full: {dropped_frames} frame(s) dropped")
+
         def callback(indata, frames, time_info, status):
             # Locked (core/inputlock): this computer's microphone is not
             # listened to at all - not even for the wake word.
@@ -2104,6 +2178,8 @@ class JarvisLive:
                 det = self._wake_detector
                 if det is not None:
                     det.feed(indata)
+                return
+            if self._phone_active or (self._ptt_enabled and not self._ptt_held):
                 return
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
@@ -2156,18 +2232,10 @@ class JarvisLive:
             elif self._echo._hist:
                 self._echo.reset()
 
-            # ── Push-to-talk ─────────────────────────────────────────────────
-            # When it is on the microphone is closed by default and the chord
-            # opens it, which is the whole point: nothing leaves the machine
-            # unless you are holding the key.
-            if self._ptt_enabled and not self._ptt_held:
-                return
-            
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
                 loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
+                    enqueue_mic, data
                 )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
@@ -2289,7 +2357,7 @@ class JarvisLive:
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
-                        if (self._interrupted or self._quiet_turn or self._listen_only
+                        if (self._interrupted or self._quiet_turn or self._listen_only or self._voice_control_handled
                                 or time.monotonic() < self._quiet_until):
                             pass  # output locally suppressed or interrupted
                         else:
@@ -2316,7 +2384,7 @@ class JarvisLive:
                             # out_buf had been flushed and emptied, the repeat
                             # sailed straight back in, which logged the answer
                             # twice AND made the avatar mouth it twice.
-                            if txt and not self._listen_only and not _is_repeat_chunk(txt, out_buf):
+                            if txt and not (self._interrupted or self._listen_only or self._voice_control_handled) and not _is_repeat_chunk(txt, out_buf):
                                 out_buf.append(txt)
                                 self.ui.set_live_caption("ADESUWA", txt)
                                 # Give the face a short, conservative cue from
@@ -2347,9 +2415,15 @@ class JarvisLive:
                         if sc.turn_complete:
                             if self._turn_done_event:
                                 self._turn_done_event.set()
+                            was_control = self._voice_control_handled
                             self._voice_control_handled = False
+                            if was_control:
+                                in_buf = []
+                                out_buf = []
                             self._quiet_turn = False
                             if self._listen_only:
+                                if not was_control:
+                                    self._listen_notes.add(" ".join(in_buf))
                                 # No conversational memory/logging is created from
                                 # listen-only speech; only the explicit resume phrase
                                 # above can let a normal turn through. A voice command
@@ -2419,7 +2493,7 @@ class JarvisLive:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[ADESUWA] 📞 {fc.name}")
-                            if self._listen_only:
+                            if self._listen_only or self._voice_control_handled:
                                 fr = types.FunctionResponse(
                                     id=fc.id, name=fc.name,
                                     response={"error": "Listen-only mode is active; no tools or actions will run."},
@@ -2612,7 +2686,7 @@ class JarvisLive:
         # news and its topic, and anything the user added to it. No options is
         # the briefing as it always was.
         options   = options or {}
-        want_news = options.get("news", True) is not False
+        want_news = options.get("news") is True
         topic     = str(options.get("news_topic") or "").strip() or "top world news today"
         extra     = str(options.get("extra") or "").strip()
 
@@ -3053,6 +3127,7 @@ class JarvisLive:
         # engine finds it in the audio. With push-to-talk the key release is the
         # signal and the detector stays out of the way.
         engine.auto_turn = not self._ptt_enabled
+        engine.consume_transcript = self._handle_pipeline_transcript
         self._engine = engine
         try:
             yield engine

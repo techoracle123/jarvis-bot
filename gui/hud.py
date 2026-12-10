@@ -482,6 +482,29 @@ class HudCanvas(QWidget):
             return qcol(C.PRI), qcol(C.GREEN)
         return qcol(C.PRI), qcol(C.PRI_DIM)
 
+    def paint_floating_core(self, painter, width, height):
+        """Reuse live centrepiece state without painting the HUD ground."""
+        cx, cy = width / 2, height / 2
+        painter.save()
+        try:
+            if self.hud_style == "deck":
+                self._paint_deck(painter, cx, cy, min(width, height) * 0.41)
+            elif self.hud_style == "face" and self._avatar is not None:
+                radius = min(width * 0.37, height / (self._avatar.SPAN + 0.10))
+                cy += (1 - self._avatar.SPAN / 2) * radius
+                skin = QColor("#f0c3ad" if self.speaking else "#e5b39a")
+                self._avatar.paint(painter, cx, cy, radius, skin,
+                                   QColor("#35231f"), QColor("#120b0a"),
+                                   wire_strength=0.16)
+            elif self._reactor is not None:
+                radius = min(width * 0.24, height / (Reactor3D.TOP + Reactor3D.BOTTOM + 0.1))
+                cy += (Reactor3D.TOP - Reactor3D.BOTTOM) * radius / 2
+                self._paint_core(painter, cx, cy, radius)
+            else:
+                self._paint_core_classic(painter, cx, cy, min(width, height) * 0.42)
+        finally:
+            painter.restore()
+
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
         """Draw the reactor core centred on (cx, cy) with core radius r.

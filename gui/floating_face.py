@@ -17,16 +17,16 @@ class FloatingFaceWindow(QWidget):
     interrupt_clicked = pyqtSignal()
     open_clicked = pyqtSignal()
 
-    def __init__(self, avatar, parent=None):
+    def __init__(self, hud, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint)
-        self._avatar = avatar
+        self._hud = hud
         self._drag_offset: QPoint | None = None
         self._resize_anchor: tuple[QPoint, int, int] | None = None
         self._shutdown = False
         self._state = "LISTENING"
         self._muted = False
-        self.setWindowTitle("Adesuwa floating face")
+        self.setWindowTitle("Adesuwa floating hologram")
         self.setMinimumSize(150, 170)
         self.setMaximumSize(440, 500)
         self.resize(220, 250)
@@ -125,15 +125,7 @@ class FloatingFaceWindow(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._avatar is not None:
-            radius = min(self.width() * 0.37, (self.height() - 34) * 0.43)
-            cy = self.height() * 0.49
-            # A natural warm skin/hair palette and faint mesh lines make the
-            # desktop face read as a clean portrait rather than a cyan wireframe.
-            skin = QColor("#f0c3ad" if self._state in {"SPEAKING", "THINKING"} else "#e5b39a")
-            self._avatar.paint(p, self.width() / 2, cy, radius,
-                               skin, QColor("#35231f"), QColor("#120b0a"),
-                               wire_strength=0.16)
+        self._hud.paint_floating_core(p, self.width(), self.height() - 34)
         # A small status light and word sit below the chin; no card, square, or
         # opaque widget background is painted behind the face.
         state_color = (QColor(C.RED) if self._muted else

@@ -855,6 +855,8 @@ def _scan(folder: Path) -> tuple[list[str], dict[str, str], dict[str, str]]:
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
         for name in sorted(files):
             full = Path(root) / name
+            if full.is_symlink():
+                continue
             rel = full.relative_to(folder).as_posix()
             if protection.reason(rel):
                 # Named so the model knows it exists; its contents never go
@@ -1265,7 +1267,7 @@ def _test_and_fix(folder: Path, written: dict[str, str], changes: list,
     return problems
 
 
-def _improve_folder(folder: Path, instruction: str, player=None) -> str:
+def _improve_folder(folder: Path, instruction: str, player=None, *, preview=False) -> str:
     """Plan, back up, write, check, fix, register undo. Runs to completion and
     returns the summary; the caller decides whether that is on a thread."""
     started = time.monotonic()
@@ -1292,11 +1294,11 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
         rf = rules_file(folder)
         if rf is not None:
             _log(player, f"Read the project's rules ({rf.name}).")
-        else:
+        elif not preview:
             brief = _project_brief(folder, context, stack, player)
             if brief:
                 guide = brief + "\n\n" + guide
-        if stack.get("test_cmd"):
+        if not preview and stack.get("test_cmd"):
             # How the tests stand BEFORE the change, so afterwards only
             # failures the change caused are blamed on it.
             _log(player, f"Running the project's tests first ({stack['test_name']})…")
@@ -1356,6 +1358,36 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
     _log(player, f"Plan: {summary}")
     for c in changes:
         _log(player, f"  {c['action']:6} {c['path']}")
+
+    if preview:
+        from difflib import unified_diff
+
+        chunks, proposed = [], {}
+        budget = 3600
+        for change in changes:
+            rel = change["path"]
+            current = texts.get(rel, "")
+            _update(file=rel, file_state="writing")
+            try:
+                new = _write_change(change, plan, instruction, context, current, written=proposed)
+            except Exception:
+                _update(file=rel, file_state="failed")
+                continue
+            if _rejected(rel, current, new):
+                _update(file=rel, file_state="skipped")
+                continue
+            proposed[rel] = new
+            delta = "".join(unified_diff(current.splitlines(True), new.splitlines(True),
+                                         fromfile=f"before/{rel}", tofile=f"after/{rel}"))
+            chunks.append(delta[:budget])
+            budget -= len(chunks[-1])
+            _update(file=rel, file_state="done")
+            if not budget:
+                chunks.append("\n[Preview truncated]\n")
+                break
+        if player:
+            player.show_content("Project Builder — draft diff", "".join(chunks) or "No valid changes proposed.")
+        return "Draft only. No files changed and no tests or project commands ran. Applying later generates a new plan."
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = folder / _BACKUP_DIR / stamp
@@ -1506,7 +1538,7 @@ def _improve_folder(folder: Path, instruction: str, player=None) -> str:
     return msg
 
 
-def _start_improve(folder_raw: str, instruction: str, speak=None, player=None) -> str:
+def _start_improve(folder_raw: str, instruction: str, speak=None, player=None, *, preview=False) -> str:
     """Start a folder job in the background and answer at once.
 
     A job reads the whole project and writes several files, each a minute or
@@ -1528,7 +1560,7 @@ def _start_improve(folder_raw: str, instruction: str, speak=None, player=None) -
 
     who = _coding_provider().partition("@")[2] or "the coding model"
     _new_job(folder, who, instruction, player, kind="improve")
-    return _run_job(lambda: _improve_folder(folder, instruction, player),
+    return _run_job(lambda: _improve_folder(folder, instruction, player, preview=preview),
                     folder.name, who, speak, player)
 
 
@@ -1600,19 +1632,33 @@ def dev_agent(
     folder       = str(p.get("folder") or "").strip()
     if mode == "status":
         return _status_report()
-    if mode == "improve" or (folder and mode != "build"):
+    if mode in ("preview", "improve") or (folder and mode != "build"):
         if not description:
-            return "Tell me what to change in the folder, sir."
-        return _start_improve(folder, description, speak=speak, player=player)
-    language     = p.get("language", "python").strip()
+            return "Tell me what to change in the project folder."
+        target = _resolve_folder(folder)
+        if target is None:
+            return "Select a project folder first or provide its path."
+        if why := _refusal(target):
+            return why
+        from core.confirm import request
+        preview = mode == "preview"
+        detail = (f"Workspace: {target}. Source excerpts may be sent to the configured coding provider. "
+                  + ("Draft only; no writes or project commands." if preview else
+                     "This generates a fresh plan, writes files and may execute the project's test command "
+                     "with your desktop permissions. Approve only a trusted project."))
+        return request("project-builder", "Preview project edits" if preview else "Edit and test project",
+                       detail, lambda: _start_improve(str(target), description, speak=speak,
+                                                     player=player, preview=preview))
+    language = p.get("language", "python").strip()
     project_name = p.get("project_name", "").strip()
-    timeout      = int(p.get("timeout", 30))
-
+    timeout = max(1, min(120, int(p.get("timeout", 30))))
     if not description:
-        return "Please describe the project you want me to build, sir."
-
-    return _start_build(description, language, project_name, timeout,
-                        speak=speak, player=player)
+        return "Please describe the project you want me to build."
+    from core.confirm import request
+    return request("project-builder", "Build and run project",
+                   "This may write new files, install dependencies and execute generated code with your desktop permissions.",
+                   lambda: _start_build(description, language, project_name, timeout,
+                                        speak=speak, player=player))
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
@@ -1623,7 +1669,7 @@ TOOL = {
         "mode='improve' changes an EXISTING project folder — the uploaded one or "
         "a path they name: fixes bugs, adds features, refactors. When a folder is "
         "uploaded, ANY request to add, create or change something is improve. "
-        "Both modes run in the background with progress on screen. "
+        "Use mode=preview first for a draft diff with no writes or tests. Jobs require desktop approval and show progress on screen. "
         "mode='build' creates a brand-new standalone project, only when no "
         "folder is meant. mode='status' reports what the coding agent is doing or "
         "did — use it whenever the user asks about the coding work. "
@@ -1638,7 +1684,7 @@ TOOL = {
             },
             "mode": {
                 "type": "STRING",
-                "description": "'improve' to change an existing folder, 'build' for a new project, 'status' to ask what the coding agent is doing or did"
+                "description": "'preview' to draft a diff, 'improve' to change an existing folder, 'build' for a new project, 'status' to report progress"
             },
             "folder": {
                 "type": "STRING",

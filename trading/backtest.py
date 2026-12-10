@@ -235,6 +235,17 @@ def backtest(candles: list[dict], strategy_type: str, params: dict[str, Any] | N
     if position:
         record_exit(clean[-1]["close"], clean[-1]["epoch"], "sample_end_mark")
 
+    # Baseline starts at the same evaluation boundary, not in warmup data.
+    # Cash is a zero-yield comparison, not a risk-free rate proxy.
+    passive_entry = clean[evaluation_start]["open"]
+    passive_cost = 2 * sum(float(params.get(name, 0.0)) for name in
+                           ("spread_bps", "commission_bps", "slippage_bps")) / 10_000
+    passive_peak, passive_drawdown = 1.0, 0.0
+    for candle in clean[evaluation_start:]:
+        passive_equity = max(0.0, candle["close"] / passive_entry - passive_cost)
+        passive_peak = max(passive_peak, passive_equity)
+        passive_drawdown = max(passive_drawdown, 1 - passive_equity / passive_peak)
+
     wins = sum(trade["return_pct"] > 0 for trade in trades)
     gross_profit = sum(trade["profit_units"] for trade in trades if trade["profit_units"] > 0)
     gross_loss = abs(sum(trade["profit_units"] for trade in trades if trade["profit_units"] < 0))
@@ -249,6 +260,11 @@ def backtest(candles: list[dict], strategy_type: str, params: dict[str, Any] | N
         "total_return_pct": (equity - 1.0) * 100.0,
         "gross_return_pct": (gross_equity - 1.0) * 100.0,
         "max_drawdown_pct": max_drawdown * 100.0,
+        "benchmark": {
+            "buy_hold_net_pct": (passive_equity - 1) * 100,
+            "buy_hold_drawdown_pct": passive_drawdown * 100,
+            "cash_return_pct": 0.0,
+        },
         "profit_factor": (gross_profit / gross_loss) if gross_loss else (float("inf") if gross_profit else None),
         "trades": trades,
         "costs_included": any(float(params.get(name, 0.0)) > 0 for name in

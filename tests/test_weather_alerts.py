@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
 
@@ -20,6 +21,9 @@ _CAP = b'''<?xml version="1.0"?>
 
 class WeatherAlertTests(unittest.TestCase):
     def setUp(self):
+        clock = patch("core.weather_alerts.datetime", wraps=datetime)
+        clock.start().now.return_value = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        self.addCleanup(clock.stop)
         with weather_alerts._CACHE_LOCK:
             weather_alerts._CACHE = None
 
