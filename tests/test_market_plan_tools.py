@@ -236,6 +236,20 @@ class StatusRefreshTests(unittest.TestCase):
             out = market_plan_status.market_plan_status({})
         self.assertIn("none have resolved", out)
 
+    def test_a_refresh_that_reads_nothing_says_the_numbers_are_stale(self):
+        """A failed read must not be reported as a fresh verdict."""
+        self.tracker.record_plan({"symbol": "EURUSD", "bias": "bullish",
+                                  "entry": 1.00, "stop": 0.99, "target": 1.02})
+
+        def boom(symbol, timeframe, bars):
+            raise RuntimeError("feed down")
+
+        with mock.patch.object(market_plan_status, "MarketFeed") as feed:
+            feed.return_value.history.side_effect = boom
+            out = market_plan_status.market_plan_status({"symbols": ["EURUSD"]})
+        self.assertIn("nothing was re-graded", out)
+        self.assertIn("last verified ones", out)
+
 
 class IndexPlanTests(unittest.TestCase):
     """The DAX: no Deriv listing, and TradingView will not serve indices."""

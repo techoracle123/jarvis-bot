@@ -46,9 +46,14 @@ def market_plan_status(parameters: dict, player=None, **_context) -> str:
             continue
     try:
         update_tracked(candles)
-    except Exception:
-        pass
+    except Exception as exc:
+        # A failed grading pass must not look like a successful one: the summary
+        # below would be identical either way.
+        print(f"[MarketPlanStatus] grading failed: {type(exc).__name__}: {exc}")
     text = format_summary()
+    if symbols and not candles:
+        text = ("No instrument could be read, so nothing was re-graded — the numbers below "
+                "are the last verified ones, not a fresh read.\n\n" + text)
     if player:
         try:
             player.show_content("PREDICTION TRACKER", text)
