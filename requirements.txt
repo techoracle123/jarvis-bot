@@ -1,0 +1,15 @@
+# Core application dependencies.
+# PyQt6 is required for the GUI; install a version available for your platform.
+PyQt6>=6.5
+numpy>=1.24
+
+# Optional: live microphone capture. Install whichever backend your OS supports.
+# sounddevice>=0.4.6
+# PyAudio>=0.2.13
+
+# Optional: local speech recognition / synthesis providers.
+# vosk>=0.3.45
+# openai>=1.0
+
+# Development / tests
+pytest>=7.4
