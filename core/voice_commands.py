@@ -4,6 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+# The interruption gate lives in core/barge.py with the rest of the barge-in
+# policy. Re-exported here so existing callers and tests keep working.
+from core.barge import BargeDecision, BargeInGate, energy_breakout  # noqa: F401
+
 
 @dataclass(frozen=True)
 class VoiceCommand:
@@ -86,29 +90,3 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
         return VoiceCommand("quiet_output", _duration(value, 0))
 
     return None
-
-
-class BargeInGate:
-    """Require consecutive non-echo speech blocks before cutting playback.
-
-    Returns the confirmed audio blocks once the threshold is met; ordinary
-    interruptions, silence, and echo reset the candidate sequence.
-    """
-
-    def __init__(self) -> None:
-        self._frames: list[bytes] = []
-
-    def reset(self) -> None:
-        self._frames.clear()
-
-    def feed(self, is_user_speech: bool, frame: bytes, required_blocks: int) -> list[bytes] | None:
-        if not is_user_speech:
-            self.reset()
-            return None
-        self._frames.append(bytes(frame))
-        required = max(1, int(required_blocks))
-        if len(self._frames) < required:
-            return None
-        result = self._frames[-required:]
-        self.reset()
-        return result

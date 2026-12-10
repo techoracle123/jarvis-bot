@@ -438,6 +438,13 @@ ACCENTS = (("CYAN", "#00d4ff"), ("ICE", "#8fe3ff"), ("EMERALD", "#00ffa3"),
            ("GOLD", "#ffc233"), ("CRIMSON", "#ff3b5c"), ("VIOLET", "#a879ff"),
            ("WHITE", "#d8e6ee"))
 
+# The floating companion's own skin tint. Natural tones first, then the
+# holographic ones — the companion is a hologram, so a cyan face is a legitimate
+# choice and not an error.
+FACE_TONES = (("NATURAL", "#e5b39a"), ("AMBER", "#f0c3ad"), ("DEEP", "#b97a5e"),
+              ("IVORY", "#f6ddc9"), ("CYAN", "#7fe3ff"), ("EMERALD", "#7dffc4"),
+              ("VIOLET", "#c9a4ff"))
+
 
 class _Seg(QWidget):
     """A row of equal buttons, one of them chosen."""
@@ -509,10 +516,12 @@ class AppearanceOverlay(QFrame):
     look_changed = pyqtSignal(str)        # a LOOK key
     centre_picked = pyqtSignal(str)       # hud_style
     accent_picked = pyqtSignal(str)       # "#rrggbb"
+    face_colour_picked = pyqtSignal(str)  # "#rrggbb" — the floating skin tint
     custom_colour = pyqtSignal()          # open the colour wheel
+    custom_face_colour = pyqtSignal()     # open the colour wheel for the skin
     closed = pyqtSignal()
 
-    def __init__(self, centre: str, accent: str, parent=None):
+    def __init__(self, centre: str, accent: str, face_color: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("AppearanceOverlay")
         self.setStyleSheet(f"#AppearanceOverlay {{ background: {C.BG}; border: 1px solid {C.BORDER_B};"
@@ -590,6 +599,30 @@ class AppearanceOverlay(QFrame):
         sw.addWidget(more)
         row("COLOUR", sw_box)
         self._mark_accent(accent)
+
+        # The companion's skin tint — independent of the interface accent.
+        face_box = QWidget()
+        fb = QHBoxLayout(face_box)
+        fb.setContentsMargins(0, 0, 0, 0)
+        fb.setSpacing(2)
+        self._face_swatches = []
+        for name, hx in FACE_TONES:
+            s = _Swatch(name, hx)
+            s.clicked.connect(lambda _c=False, h=hx: self._pick_face_colour(h))
+            fb.addWidget(s)
+            self._face_swatches.append(s)
+        face_more = QPushButton("CUSTOM…")
+        face_more.setFixedHeight(26)
+        face_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        face_more.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.2))
+        face_more.setStyleSheet(f"QPushButton {{ color: {C.TEXT_MED}; background: transparent;"
+                                f" border: 1px solid {C.BORDER_A}; padding: 0 8px; }}"
+                                f"QPushButton:hover {{ color: {C.WHITE}; border-color: {C.PRI}; }}")
+        face_more.clicked.connect(self.custom_face_colour.emit)
+        fb.addStretch()
+        fb.addWidget(face_more)
+        row("FACE TINT", face_box)
+        self._mark_face_colour(face_color)
 
         def seg(key, options, label):
             s = _Seg(options, LOOK.get(key))
@@ -701,6 +734,15 @@ class AppearanceOverlay(QFrame):
 
     def _mark_accent(self, hx: str) -> None:
         for s in self._swatches:
+            s.on = s.hex.lower() == str(hx or "").lower()
+            s.update()
+
+    def _pick_face_colour(self, hx: str) -> None:
+        self._mark_face_colour(hx)
+        self.face_colour_picked.emit(hx)
+
+    def _mark_face_colour(self, hx: str) -> None:
+        for s in self._face_swatches:
             s.on = s.hex.lower() == str(hx or "").lower()
             s.update()
 

@@ -81,6 +81,7 @@ from gui.overlays import (
     PluginSettingsOverlay,
     RemoteKeyOverlay,
     SetupOverlay,
+    TradingModeOverlay,
 )
 from gui.providers_panel import (
     ProvidersOverlay,
@@ -108,6 +109,7 @@ class MainWindow(QMainWindow):
     _caption_sig    = pyqtSignal(str, str)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
+    _trading_mode_sig = pyqtSignal(bool)   # trading-mode entrance / exit
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
@@ -180,10 +182,15 @@ class MainWindow(QMainWindow):
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
         self._floating_face = None
+        self._trading_mode = False
+        # Set by main.py: a callable returning the last interruption decision,
+        # so the audio panel can show WHY a barge-in did or did not happen.
+        self._barge_probe = None
         self._floating_hidden_for_video = False
         self._listen_only_active = False
         self._teaching_mode_active = False
         self.on_listen_only_toggle = None
+        self.on_trading_toggle = None
         self.on_teaching_toggle = None
 
         # Mark 58: the window's ground is painted (gui/look.HudRoot) and
@@ -458,6 +465,7 @@ class MainWindow(QMainWindow):
         self._caption_sig.connect(self._show_live_caption)
         self._content_sig.connect(self._show_content)
         self._market_chart_sig.connect(self._show_market_chart)
+        self._trading_mode_sig.connect(self._set_trading_mode)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -486,6 +494,10 @@ class MainWindow(QMainWindow):
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
         self._cam_preview = _CameraPreview(self.centralWidget())
+
+        # Trading-mode entrance + ticker (child of central widget, covers the HUD)
+        self._trading_overlay = TradingModeOverlay(self.centralWidget())
+        self._trading_overlay.hide()
 
         # Clipboard panel (child of central widget, bottom-center)
         self._clipboard_panel = ClipboardPanel(self.centralWidget())
@@ -1282,6 +1294,20 @@ class MainWindow(QMainWindow):
                 else "Toggle silent listening; click again to resume spoken replies."
             )
 
+    def _request_trading_toggle(self, _checked: bool = False):
+        callback = self.on_trading_toggle
+        if callable(callback):
+            callback()
+        else:
+            self._log.append_log("SYS: Trading mode is not connected to the assistant session.")
+
+    def _set_trading_mode_visual(self, on: bool):
+        self._trading_mode = bool(on)
+        if hasattr(self, "_trading_mode_btn"):
+            self._trading_mode_btn.setChecked(bool(on))
+            self._trading_mode_btn.setStyleSheet(btn_css("on" if on else "off", "center"))
+            self._trading_mode_btn.adjustSize()
+
     def _request_teaching_toggle(self, _checked: bool = False):
         callback = self.on_teaching_toggle
         if callable(callback):
@@ -1450,6 +1476,11 @@ class MainWindow(QMainWindow):
         self._teaching_mode_btn.setCheckable(True)
         self._teaching_mode_btn.clicked.connect(self._request_teaching_toggle)
         lay.addWidget(self._teaching_mode_btn)
+
+        self._trading_mode_btn = self._header_button("TRADING", "off", "Read-only market monitor — no orders, no execution")
+        self._trading_mode_btn.setCheckable(True)
+        self._trading_mode_btn.clicked.connect(self._request_trading_toggle)
+        lay.addWidget(self._trading_mode_btn)
 
         lay.addStretch()
 
@@ -2235,6 +2266,24 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def set_barge_probe(self, fn) -> None:
+        self._barge_probe = fn
+
+    def barge_diagnostics(self) -> dict:
+        fn = self._barge_probe
+        if not callable(fn):
+            return {}
+        try:
+            data = fn()
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _set_trading_mode(self, on: bool) -> None:
+        """Trading mode's visible state: an entrance animation, then a ticker."""
+        self._trading_overlay.set_active(on)
+        self._set_trading_mode_visual(on)
+
     def _show_market_chart(self, title: str, svg: str, report: str):
         """Render a clean, zoomable/pannable market chart on the Qt thread."""
         try:
@@ -2772,10 +2821,13 @@ class MainWindow(QMainWindow):
         self._close_setup()
         self._close_controls()
         cfg = _read_full_config()
+        from memory.config_manager import get_avatar_color
         ov = AppearanceOverlay(self.hud.hud_style, cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
-                               parent=self.centralWidget())
+                               get_avatar_color(), parent=self.centralWidget())
         ov.centre_picked.connect(self._set_hud_style)
         ov.accent_picked.connect(self._set_accent)
+        ov.face_colour_picked.connect(self._set_face_colour)
+        ov.custom_face_colour.connect(self._pick_face_colour)
         ov.custom_colour.connect(self._open_customize)
         ov.closed.connect(lambda o=ov: self._appearance_closed(o))
         self._appearance_overlay = ov
@@ -2796,7 +2848,29 @@ class MainWindow(QMainWindow):
         self.hud.hud_style = style
         self.hud.update()
         self._refresh_hud_btn()
+        # Whatever the HUD centres on is what floats, so the companion follows.
+        if self._floating_face is not None:
+            self._floating_face.refresh_appearance()
         QTimer.singleShot(0, self._update_connectors)
+
+    def _set_face_colour(self, hx: str) -> None:
+        """Save the companion's skin tint and repaint it if it is on screen."""
+        try:
+            from memory.config_manager import save_avatar_color
+            save_avatar_color(hx)
+        except Exception as e:
+            self._log.append_log(f"ERR: Face tint not saved — {e}")
+        if self._floating_face is not None:
+            self._floating_face.refresh_appearance()
+
+    def _pick_face_colour(self) -> None:
+        """Colour wheel for the companion's skin, pre-filled with the current tint."""
+        from PyQt6.QtWidgets import QColorDialog
+        from memory.config_manager import get_avatar_color
+        current = QColor(get_avatar_color())
+        colour = QColorDialog.getColor(current, self, "Adesuwa — face tint")
+        if colour.isValid():
+            self._set_face_colour(colour.name())
 
     def _set_accent(self, hx: str) -> None:
         self._preview_ui_color(hx)

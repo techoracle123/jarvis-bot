@@ -925,6 +925,19 @@ class AudioDeviceOverlay(_HudOverlay):
             "Fast reacts sooner but may mistake speaker echo for you. Echo-resistant waits longer.")
         lay.addWidget(self._sensitivity_box)
 
+        # Live interruption diagnostics. "It will not let me interrupt it" is
+        # undiagnosable unless the app can say what it is hearing, so the last
+        # decision — and the reason behind it — is shown right here.
+        self._barge_status = QLabel("Interrupt: waiting for speech while Adesuwa talks…")
+        self._barge_status.setWordWrap(True)
+        self._barge_status.setFont(hud_font(8))
+        self._barge_status.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        lay.addWidget(self._barge_status)
+        self._barge_timer = QTimer(self)
+        self._barge_timer.setInterval(500)
+        self._barge_timer.timeout.connect(self._refresh_barge_status)
+        self._barge_timer.start()
+
         # ── Output volume, beside the output device ──────────────────────────
         #
         # Choosing "Realtek(R) Audio" here and finding it far too quiet used to
@@ -1092,6 +1105,27 @@ class AudioDeviceOverlay(_HudOverlay):
             self._test_result.emit(text, good)
 
         threading.Thread(target=_work, daemon=True, name=f"audio-test-{kind}").start()
+
+    def _refresh_barge_status(self):
+        """Show the last interruption decision and the numbers behind it."""
+        try:
+            win = self.window()
+            data = win.barge_diagnostics() if hasattr(win, "barge_diagnostics") else {}
+        except Exception:
+            data = {}
+        if not data:
+            self._barge_status.setText("Interrupt: waiting for speech while Adesuwa talks…")
+            return
+        reason = str(data.get("reason") or "?")
+        level = float(data.get("level") or 0.0)
+        echo = float(data.get("echo_level") or 0.0)
+        blocks = int(data.get("blocks") or 0)
+        required = int(data.get("required") or 0)
+        text = (f"Last interrupt check — mic {level:.2f}, echo {echo:.2f}, "
+                f"{blocks}/{required} blocks, verdict: {reason}.")
+        if not data.get("calibrated"):
+            text += " Still learning this room's echo."
+        self._barge_status.setText(text)
 
     def _on_level(self, value: int):
         """A live level, already on the GUI thread thanks to the signal."""
@@ -1982,6 +2016,214 @@ def _framed(cls):
     return cls
 
 
+class TradingModeOverlay(_HudOverlay):
+    """The trading-mode entrance, and the strip it settles into.
+
+    "Switch to trading mode" should feel like a mode change, not like a line in
+    the log: the HUD dims, a market chart draws itself while the title scans,
+    and what remains is a slim live ticker rather than a modal that has to be
+    dismissed. The overlay never blocks input — it is a painting on top of the
+    HUD, and every number on it is a synthetic placeholder until the read-only
+    monitor publishes real ones.
+    """
+
+    INTRO_S = 2.8
+    TICKER_H = 34
+    _N = 90
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("TradingModeOverlay { background: transparent; }")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hide()
+        self._mode = "hidden"          # hidden | intro | ticker | closing
+        self._fade = 0.0
+        self._intro = 0.0
+        self._tick = 0.0
+        self._series = self._make_series()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._step)
+        self._timer.start(33)
+
+    # ── public ───────────────────────────────────────────────────────────────
+
+    def set_active(self, on: bool) -> None:
+        if on:
+            self._mode = "intro"
+            self._fade = 0.0
+            self._intro = 0.0
+            self._tick = 0.0
+            self._series = self._make_series()
+            self.show()
+            self.raise_()
+            self._fit_to_parent()
+        elif self._mode not in {"hidden", "closing"}:
+            self._mode = "closing"
+        self.update()
+
+    @property
+    def active(self) -> bool:
+        return self._mode in {"intro", "ticker"}
+
+    # ── internals ────────────────────────────────────────────────────────────
+
+    def _make_series(self) -> list[float]:
+        rng = random.Random()
+        pts, v = [], 100.0
+        for _ in range(self._N):
+            v *= 1.0 + rng.uniform(-0.012, 0.013)
+            pts.append(v)
+        return pts
+
+    def _fit_to_parent(self) -> None:
+        p = self.parentWidget()
+        if p is None:
+            return
+        if self._mode == "ticker":
+            self.setGeometry(0, 0, p.width(), self.TICKER_H)
+        else:
+            self.setGeometry(0, 0, p.width(), p.height())
+
+    def resizeEvent(self, event):
+        self._fit_to_parent()
+        super().resizeEvent(event)
+
+    def _step(self) -> None:
+        dt = 0.033
+        if self._mode == "hidden":
+            return
+        if self._mode == "intro":
+            self._fade = min(1.0, self._fade + dt / 0.25)
+            self._intro += dt
+            if self._intro >= self.INTRO_S:
+                self._mode = "ticker"
+                self._fit_to_parent()
+        elif self._mode == "ticker":
+            self._tick += dt
+            if self._tick >= 1.0:
+                self._tick = 0.0
+                self._series = self._series[1:] + [self._series[-1] * 1.004]
+        elif self._mode == "closing":
+            self._fade -= dt / 0.25
+            if self._fade <= 0.0:
+                self._fade = 0.0
+                self._mode = "hidden"
+                self.hide()
+        self.update()
+
+    # ── painting ─────────────────────────────────────────────────────────────
+
+    def _chart_path(self, rect: QRectF, series: list[float], up_to: int) -> QPainterPath:
+        path = QPainterPath()
+        if len(series) < 2 or up_to < 2:
+            return path
+        lo, hi = min(series), max(series)
+        span = (hi - lo) or 1.0
+        w, h = rect.width(), rect.height()
+        for i in range(min(up_to, len(series))):
+            x = rect.left() + w * i / (len(series) - 1)
+            y = rect.bottom() - h * (series[i] - lo) / span
+            if i == 0:
+                path.moveTo(x, y)
+            else:
+                path.lineTo(x, y)
+        return path
+
+    def paintEvent(self, _event):
+        if self._mode == "hidden" or self._fade <= 0.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        alpha = int(255 * max(0.0, min(1.0, self._fade)))
+        W, H = self.width(), self.height()
+
+        if self._mode == "ticker":
+            self._paint_ticker(p, W, H, alpha)
+        else:
+            self._paint_intro(p, W, H, alpha)
+        p.end()
+
+    def _paint_intro(self, p: QPainter, W: int, H: int, alpha: int) -> None:
+        scrim = QColor(0, 4, 8, int(200 * alpha / 255))
+        p.fillRect(0, 0, W, H, scrim)
+
+        # scan sweep
+        prog = min(1.0, self._intro / self.INTRO_S)
+        sweep_y = H * (0.15 + 0.7 * prog)
+        grad = QLinearGradient(0, sweep_y - 40, 0, sweep_y + 40)
+        grad.setColorAt(0.0, QColor(C.PRI, 0))
+        grad.setColorAt(0.5, QColor(C.PRI, int(40 * alpha / 255)))
+        grad.setColorAt(1.0, QColor(C.PRI, 0))
+        p.fillRect(0, int(sweep_y - 40), W, 80, grad)
+
+        title = "TRADING MODE"
+        f = QFont("Segoe UI", 26, QFont.Weight.Bold)
+        p.setFont(f)
+        metrics = p.fontMetrics()
+        tw = metrics.horizontalAdvance(title)
+        p.setPen(QColor(C.PRI, alpha))
+        p.drawText(int((W - tw) / 2), int(H * 0.30), title)
+
+        sub = "READ-ONLY  ·  NO ORDERS  ·  NO EXECUTION"
+        p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        sw = p.fontMetrics().horizontalAdvance(sub)
+        p.setPen(QColor(C.TEXT_MED, alpha))
+        p.drawText(int((W - sw) / 2), int(H * 0.30) + 30, sub)
+
+        # chart draws itself
+        rect = QRectF(W * 0.16, H * 0.44, W * 0.68, H * 0.30)
+        p.setPen(QPen(QColor(C.PRI, int(200 * alpha / 255)), 2))
+        p.setBrush(QBrush(QColor(C.PRI, int(26 * alpha / 255))))
+        up_to = max(2, int(len(self._series) * prog))
+        p.drawPath(self._chart_path(rect, self._series, up_to))
+        # The live point at the drawing head. Computed from the same mapping as
+        # the path rather than path.pointAtPercent(), which measures distance
+        # along the path and would not land on the last drawn vertex.
+        lo, hi = min(self._series), max(self._series)
+        span = (hi - lo) or 1.0
+        head_i = up_to - 1
+        hx = rect.left() + rect.width() * head_i / (len(self._series) - 1)
+        hy = rect.bottom() - rect.height() * (self._series[head_i] - lo) / span
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(C.ACC, alpha))
+        p.drawEllipse(QPointF(hx, hy), 4, 4)
+
+        hint = "Monitoring market conditions — descriptive, not advice."
+        p.setFont(QFont("Segoe UI", 9))
+        hw = p.fontMetrics().horizontalAdvance(hint)
+        p.setPen(QColor(C.TEXT_DIM, alpha))
+        p.drawText(int((W - hw) / 2), int(H * 0.82), hint)
+
+    def _paint_ticker(self, p: QPainter, W: int, H: int, alpha: int) -> None:
+        bg = QColor(1, 10, 16, int(235 * alpha / 255))
+        p.fillRect(0, 0, W, H, bg)
+        p.setPen(QColor(C.BORDER_B, alpha))
+        p.drawLine(0, H - 1, W, H - 1)
+
+        p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        label = "TRADING MODE"
+        p.setPen(QColor(C.PRI, alpha))
+        p.drawText(12, 22, label)
+        lw = p.fontMetrics().horizontalAdvance(label)
+
+        p.setFont(QFont("Segoe UI", 8))
+        note = "READ-ONLY"
+        p.setPen(QColor(C.AMB, alpha))
+        p.drawText(14 + lw, 21, note)
+
+        # sparkline on the right
+        rect = QRectF(W - 190, 5, 120, H - 10)
+        p.setPen(QPen(QColor(C.GREEN, int(200 * alpha / 255)), 1.5))
+        p.drawPath(self._chart_path(rect, self._series, len(self._series)))
+
+        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        value = f"{self._series[-1]:.2f}"
+        p.setPen(QColor(C.TEXT, alpha))
+        p.drawText(W - 62, 22, value)
+
+
 for _cls in (SetupOverlay, CustomizeOverlay, PluginManagerOverlay, ConfirmBanner,
-             AudioDeviceOverlay, MemoryOverlay, PluginSettingsOverlay, RemoteKeyOverlay):
+             AudioDeviceOverlay, MemoryOverlay, PluginSettingsOverlay, RemoteKeyOverlay,
+             TradingModeOverlay):
     _framed(_cls)

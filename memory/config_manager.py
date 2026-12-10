@@ -212,6 +212,43 @@ def save_hud_style(style: str) -> None:
     _save_flag("hud_style", s if s in HUD_STYLES else "face")
 
 
+# The floating companion's own skin tint. Separate from the UI accent on
+# purpose: the accent recolours the whole interface, while this is only the
+# face on the desktop. Default is the warm tone the avatar shipped with.
+DEFAULT_AVATAR_COLOR = "#e5b39a"
+
+
+def get_avatar_color() -> str:
+    """The floating face's skin tint, as "#rrggbb"."""
+    v = str(load_api_keys().get("avatar_color", DEFAULT_AVATAR_COLOR) or "").strip().lower()
+    if not (v.startswith("#") and len(v) == 7):
+        return DEFAULT_AVATAR_COLOR
+    try:
+        int(v[1:], 16)
+    except ValueError:
+        return DEFAULT_AVATAR_COLOR
+    return v
+
+
+def save_avatar_color(color: str) -> None:
+    c = str(color or "").strip().lower()
+    _save_flag("avatar_color", c if c.startswith("#") and len(c) == 7 else DEFAULT_AVATAR_COLOR)
+
+
+def get_floating_show_status() -> bool:
+    """Whether the floating companion shows its state word.
+
+    Off by default: the companion is meant to sit on the desktop like an
+    ornament, and "LISTENING" under it is a status readout the user already has
+    in the main window. The state is still shown by the face's own expression.
+    """
+    return bool(load_api_keys().get("floating_show_status", False))
+
+
+def save_floating_show_status(enabled: bool) -> None:
+    _save_flag("floating_show_status", bool(enabled))
+
+
 def get_ui_scale() -> float:
     """How much larger than designed the whole interface is drawn, or 0 for
     'work it out from the screen'.

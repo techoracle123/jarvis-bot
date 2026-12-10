@@ -132,6 +132,15 @@ class RateLimitError(Exception):
 def _plan_project(description: str, language: str) -> dict:
     model = _get_model(MODEL_PLANNER)
 
+    # "auto" (the default) lets the planner pick the stack. Pinning Python was
+    # a poor default: a request for a landing page is HTML/CSS/JavaScript, and a
+    # request for a script is Python, and only the description knows which.
+    language = (language or "").strip()
+    if language.casefold() in {"", "auto", "any", "automatic"}:
+        language = ("auto — choose the best-fit language and toolchain for the "
+                    "description (HTML/CSS/JavaScript for a website or landing page, "
+                    "Python for a script or backend, and so on)")
+
     prompt = f"""You are a senior software architect. Create a minimal, complete file plan for this project.
 
 Language: {language}
@@ -1604,7 +1613,7 @@ def dev_agent(
         if not description:
             return "Tell me what to change in the folder, sir."
         return _start_improve(folder, description, speak=speak, player=player)
-    language     = p.get("language", "python").strip()
+    language     = p.get("language", "").strip()
     project_name = p.get("project_name", "").strip()
     timeout      = int(p.get("timeout", 30))
 
@@ -1646,7 +1655,7 @@ TOOL = {
             },
             "language": {
                 "type": "STRING",
-                "description": "Programming language (default: python)"
+                "description": "Programming language, or leave empty/'auto' to let the planner choose the best-fit stack for the description"
             },
             "project_name": {
                 "type": "STRING",

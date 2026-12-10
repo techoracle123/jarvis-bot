@@ -129,9 +129,19 @@ def btn_css(kind: str = "dim", align: str = "left") -> str:
             QPushButton {{ background: {C.PANEL2}; color: {C.PRI};
                 border: 1px solid {C.BORDER_A}; border-left: 3px solid {C.PRI_DIM}; {base} }}
             QPushButton:hover {{ color: {C.WHITE}; border-color: {C.BORDER_B}; }}"""
-    # "dim" and "off"
+    # "off" — a switch in its inactive state. Deliberately still readable: it
+    # used to be painted in TEXT_DIM on PANEL, which is a 4.9:1 contrast ratio
+    # and looked invisible on a dark desktop. It is distinguished from an
+    # ordinary button by the missing accent bar, not by being unreadable.
+    if kind == "off":
+        return f"""
+            QPushButton {{ background: {C.PANEL}; color: {C.TEXT_MED};
+                border: 1px solid {C.BORDER}; {base} }}
+            QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B}; }}
+            QPushButton:disabled {{ color: {C.TEXT_DIM}; border-color: {C.BORDER}; }}"""
+    # "dim" — an ordinary action.
     return f"""
-        QPushButton {{ background: {C.PANEL}; color: {C.TEXT_MED};
+        QPushButton {{ background: {C.PANEL}; color: {C.TEXT};
             border: 1px solid {C.BORDER}; border-left: 3px solid {C.BORDER_A}; {base} }}
         QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B};
             border-left: 3px solid {C.PRI_DIM}; }}

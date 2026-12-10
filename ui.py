@@ -327,6 +327,21 @@ class JarvisUI:
         """Thread-safe: open/update JARVIS's read-only market chart window."""
         self._win._market_chart_sig.emit(str(title)[:100], str(svg)[:200_000], str(report)[:8_000])
 
+    def set_barge_probe(self, fn) -> None:
+        """Register the callable that reports interruption diagnostics."""
+        self._win.set_barge_probe(fn)
+
+    def barge_diagnostics(self) -> dict:
+        return self._win.barge_diagnostics()
+
+    def set_trading_mode(self, on: bool) -> None:
+        """Thread-safe: play the trading-mode entrance and leave the ticker up."""
+        self._win._trading_mode_sig.emit(bool(on))
+
+    def set_trading_mode_visual(self, on: bool) -> None:
+        """Qt-thread only: correct the header switch after a rejected toggle."""
+        self._win._set_trading_mode_visual(bool(on))
+
     def show_code_job(self, job: dict) -> None:
         """Thread-safe: draw the coding agent's live progress in the panel."""
         self._win._codejob_sig.emit(dict(job))

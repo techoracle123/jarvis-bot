@@ -65,7 +65,9 @@ from memory.memory_manager import (
 from core import inputlock, outcome
 from core.identity import normalize_assistant_name
 from core.emotion import infer_emotion
-from core.voice_commands import BargeInGate, VoiceCommand, parse_voice_command
+from core.barge import BargeInGate
+from core.teaching import is_addressed_to_assistant, teaching_reply_guidance
+from core.voice_commands import VoiceCommand, parse_voice_command
 from core.action_loader import strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.system_monitor    import SystemMonitor, get_system_status
@@ -625,6 +627,18 @@ class JarvisLive:
         self._barge_gate           = BargeInGate()
         self._barge_fired          = False
         self._barge_lock           = threading.Lock()
+        # Last interruption decision, kept for the diagnostics panel. Without it
+        # "interruption does nothing" is undiagnosable from the outside.
+        self._barge_diag           = {}
+        # Teaching mode: whether the current turn's speech was addressed to
+        # Adesuwa. False means "the classroom is talking" — hear it, drop it.
+        self._teaching_addressed   = False
+        # Whether this turn produced any microphone transcript at all. Teaching
+        # mode only suppresses a reply once it knows the speaker was the room
+        # and not the teacher — with no transcript there is nothing to judge,
+        # and playing is the safer mistake.
+        self._teaching_seen_input  = False
+        self._trading_mode         = False
         # Which engine is holding the conversation, and what it can do.
         # None means Gemini Live — the default and, unless somebody has gone to
         # the providers settings and chosen otherwise, always the case. Every
@@ -649,9 +663,14 @@ class JarvisLive:
         self._out_level            = 0.0     # level of the audio being played right now
         try:
             from memory.config_manager import load_api_keys
-            _barge_mode = load_api_keys().get("barge_in_sensitivity", "balanced")
+            # "fast" is the default because being interrupted is the user's
+            # expectation, not a privilege: two blocks (~128 ms) of confirmed
+            # non-echo speech is already far more evidence than a person needs.
+            # The echo guard still has to agree, so this does not make the
+            # assistant jump at its own voice.
+            _barge_mode = load_api_keys().get("barge_in_sensitivity", "fast")
         except Exception:
-            _barge_mode = "balanced"
+            _barge_mode = "fast"
         self._echo                 = EchoGuard(sensitivity=_barge_mode)
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
@@ -671,6 +690,8 @@ class JarvisLive:
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self.ui.on_listen_only_toggle = self._on_listen_only_toggle
+        self.ui.set_barge_probe(self.get_barge_diag)
+        self.ui.on_trading_toggle = self._on_trading_toggle
         self.ui.on_teaching_toggle = self._on_teaching_toggle
         self.ui.set_teaching_mode(self._teaching_mode)
         self.ui.on_mute_change    = self._on_mute_change
@@ -1504,6 +1525,27 @@ class JarvisLive:
         action = "resume_output" if self._listen_only else "listen_only_on"
         self._handle_voice_command(VoiceCommand(action))
 
+    def _on_trading_toggle(self) -> None:
+        """Route the header's TRADING switch onto the session thread."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            self.ui.write_log("SYS: Trading mode is unavailable until the assistant session starts.")
+            self.ui.set_trading_mode_visual(self._trading_mode)
+            return
+        loop.call_soon_threadsafe(self._toggle_trading_mode)
+
+    def _toggle_trading_mode(self) -> None:
+        from trading.quant_mode import start_monitor, stop_monitor
+        if self._trading_mode:
+            ok, message = stop_monitor(self.ui)
+            if ok:
+                self._trading_mode = False
+        else:
+            ok, message = start_monitor(self.ui)
+            if ok:
+                self._trading_mode = True
+        self.ui.write_log(f"SYS: {message}")
+
     def _on_teaching_toggle(self) -> None:
         loop = self._loop
         if loop is None or not loop.is_running():
@@ -1594,12 +1636,16 @@ class JarvisLive:
             if self._teaching_mode:
                 instruction = (
                     "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now ON. "
-                    "Act as a classroom teaching assistant: answer concept questions in plain language, "
-                    "define the term first, then give a short example or analogy. Keep spoken answers "
-                    "concise and age-neutral; ask a quick check-for-understanding only when useful. "
-                    "Do not acknowledge this control message."
+                    "The user is teaching a class. They will talk to the students, not to you: "
+                    "lecture, rhetorical questions, instructions to the room. NONE of that is a "
+                    "request for you and you must not answer it. Only when they address you by "
+                    "name (Adesuwa) or explicitly ask for your view should you respond. "
+                    "When you do answer: " + teaching_reply_guidance() +
+                    " Do not acknowledge this control message."
                 )
-                self.ui.write_log("SYS: Teaching mode is on. Ask Adesuwa a class question naturally.")
+                self.ui.write_log(
+                    "SYS: Teaching mode is on. Adesuwa stays quiet unless you address her "
+                    "by name or ask for her view.")
             else:
                 instruction = (
                     "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now OFF. "
@@ -1623,6 +1669,17 @@ class JarvisLive:
                 note = "I will stay quiet for this response."
             self._silence_playback()
             self.ui.write_log(f"SYS: {note}")
+
+    def get_barge_diag(self) -> dict:
+        """The last interruption decision, for the audio panel's diagnostics.
+
+        Reads a dict another thread writes; a copy keeps the panel from seeing
+        a half-updated mapping.
+        """
+        try:
+            return dict(self._barge_diag)
+        except Exception:
+            return {}
 
     def _on_voice_barge_in(self, frames: list[bytes]) -> None:
         """Cut speech after the local echo guard confirms a real voice."""
@@ -2129,10 +2186,21 @@ class JarvisLive:
                     with self._barge_lock:
                         if not self._barge_fired:
                             candidate = self._barge_gate.feed(
-                                user_voice, indata.tobytes(), self._echo.required_blocks)
+                                user_voice, indata.tobytes(),
+                                self._echo.required_blocks,
+                                level=level,
+                                echo_level=self._out_level,
+                                residual=self._echo.last_similarity,
+                                calibrated=self._echo.calibrated,
+                                reliable=self._echo.reliable)
+                            self._barge_diag = self._barge_gate.last_decision.as_dict()
                             if candidate is not None:
                                 self._barge_fired = True
+                                self._barge_diag["fired_at"] = time.monotonic()
                     if candidate:
+                        print(f"[ADESUWA] ✋ Barge-in confirmed "
+                              f"({self._barge_gate.last_decision.reason}) — "
+                              f"{len(candidate)} blocks handed to the model")
                         loop.call_soon_threadsafe(self._on_voice_barge_in, candidate)
                 except Exception:
                     with self._barge_lock:
@@ -2290,6 +2358,8 @@ class JarvisLive:
 
                     if response.data:
                         if (self._interrupted or self._quiet_turn or self._listen_only
+                                or (self._teaching_mode and self._teaching_seen_input
+                                    and not self._teaching_addressed)
                                 or time.monotonic() < self._quiet_until):
                             pass  # output locally suppressed or interrupted
                         else:
@@ -2338,6 +2408,16 @@ class JarvisLive:
                                 in_buf.append(txt)
                                 self.ui.set_live_caption("YOU", txt)
                                 self._last_user_speech = time.monotonic()
+                                if self._teaching_mode:
+                                    self._teaching_seen_input = True
+                                    if not self._teaching_addressed:
+                                        # A classroom is not a conversation. Only
+                                        # the teacher addressing Adesuwa by name
+                                        # (or asking for its view outright) makes
+                                        # this a turn; everything else is heard
+                                        # and dropped.
+                                        self._teaching_addressed = is_addressed_to_assistant(
+                                            txt, self._asst_name)
                                 if not self._voice_control_handled:
                                     command = parse_voice_command(" ".join(in_buf))
                                     if command is not None:
@@ -2349,6 +2429,21 @@ class JarvisLive:
                                 self._turn_done_event.set()
                             self._voice_control_handled = False
                             self._quiet_turn = False
+                            addressed = self._teaching_addressed
+                            seen_input = self._teaching_seen_input
+                            self._teaching_addressed = False
+                            self._teaching_seen_input = False
+                            if self._teaching_mode and seen_input and not addressed:
+                                # The classroom is talking, not the teacher. Hear
+                                # it, keep listening, and produce nothing: no
+                                # spoken reply, no log line, nothing remembered.
+                                if self._interrupted:
+                                    self._interrupted = False
+                                    self._barge_in_pending = False
+                                    self._visemes.reset()
+                                in_buf = []
+                                out_buf = []
+                                continue
                             if self._listen_only:
                                 # No conversational memory/logging is created from
                                 # listen-only speech; only the explicit resume phrase

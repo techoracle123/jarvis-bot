@@ -1,15 +1,30 @@
-"""A transparent, draggable desktop face companion with hover controls."""
+"""A transparent, draggable desktop companion with hover controls.
+
+Whatever the HUD's centrepiece is — the holographic head or the arc reactor —
+that is what floats. The window itself paints nothing but the centrepiece: no
+card, no square, no opaque plate, so it sits on the desktop like an ornament
+rather than a widget.
+"""
 from __future__ import annotations
 
-from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QFont, QPainter
+from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QRadialGradient
 from PyQt6.QtWidgets import QApplication, QToolButton, QWidget
 
 from gui.theme import C, _read_full_config
 
+try:
+    from gui.reactor import Reactor3D
+except Exception:      # pragma: no cover — the face still floats alone
+    Reactor3D = None
+
+
+def _config() -> dict:
+    return _read_full_config() or {}
+
 
 class FloatingFaceWindow(QWidget):
-    """A face-only top-level window; transparent everywhere outside the face."""
+    """A centrepiece-only top-level window; transparent outside the drawing."""
 
     visibility_changed = pyqtSignal(bool)
     mute_clicked = pyqtSignal()
@@ -21,17 +36,23 @@ class FloatingFaceWindow(QWidget):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint)
         self._avatar = avatar
+        self._reactor = Reactor3D() if Reactor3D is not None else None
+        self._centre = "face"
+        self._skin = QColor("#e5b39a")
+        self._show_status = False
         self._drag_offset: QPoint | None = None
         self._resize_anchor: tuple[QPoint, int, int] | None = None
         self._shutdown = False
         self._state = "LISTENING"
         self._muted = False
-        self.setWindowTitle("Adesuwa floating face")
+        self._t = 0.0
+        self.setWindowTitle("Adesuwa floating companion")
         self.setMinimumSize(150, 170)
         self.setMaximumSize(440, 500)
         self.resize(220, 250)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setToolTip("Drag the face to move · hover for controls · drag lower-right to resize")
+        self.setToolTip("Drag to move · hover for controls · drag lower-right to resize")
+        self.refresh_appearance()
 
         self._controls: list[QToolButton] = []
         controls = (
@@ -39,9 +60,9 @@ class FloatingFaceWindow(QWidget):
             ("QUIET", "Toggle quiet listening", self.quiet_clicked.emit),
             ("STOP", "Interrupt Adesuwa", self.interrupt_clicked.emit),
             ("OPEN", "Open the full Adesuwa window", self.open_clicked.emit),
-            ("−", "Make the floating face smaller", lambda: self._resize_by(-20)),
-            ("+", "Make the floating face larger", lambda: self._resize_by(20)),
-            ("×", "Hide the floating face", self.hide),
+            ("−", "Make the companion smaller", lambda: self._resize_by(-20)),
+            ("+", "Make the companion larger", lambda: self._resize_by(20)),
+            ("×", "Hide the companion", self.hide),
         )
         for label, tip, callback in controls:
             button = QToolButton(self)
@@ -64,15 +85,41 @@ class FloatingFaceWindow(QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._save_geometry)
         self._animation_timer = QTimer(self)
-        self._animation_timer.timeout.connect(self.update)
+        self._animation_timer.timeout.connect(self._tick)
         self._animation_timer.start(33)
 
         self._restore_geometry()
         self._layout_controls()
 
+    # ── appearance ──────────────────────────────────────────────────────────
+
+    def refresh_appearance(self) -> None:
+        """Re-read the saved look: which centrepiece, which skin, whether the
+        state word is shown at all."""
+        cfg = _config()
+        try:
+            from memory.config_manager import (get_avatar_color,
+                                               get_floating_show_status,
+                                               get_hud_style)
+            self._centre = get_hud_style() if self._reactor is not None else "face"
+            self._skin = QColor(get_avatar_color())
+            self._show_status = get_floating_show_status()
+        except Exception:
+            self._centre = "face"
+            self._skin = QColor("#e5b39a")
+            self._show_status = bool(cfg.get("floating_show_status", False))
+        self.update()
+
+    def _tick(self) -> None:
+        self._t += 0.033
+        if self._reactor is not None:
+            self._reactor.step(0.033, self._state == "SPEAKING",
+                               self._state == "THINKING", self._muted)
+        self.update()
+
     def _restore_geometry(self) -> None:
         try:
-            saved = (_read_full_config() or {}).get("floating_face_geometry") or {}
+            saved = _config().get("floating_face_geometry") or {}
             x, y = int(saved["x"]), int(saved["y"])
             w, h = int(saved["w"]), int(saved["h"])
             self.resize(max(150, min(440, w)), max(170, min(500, h)))
@@ -103,7 +150,7 @@ class FloatingFaceWindow(QWidget):
                                    (self.width() - 12) // 4, 26)
 
     def show_near_corner(self) -> None:
-        """Show the face at its saved position, or the default screen corner."""
+        """Show the companion at its saved position, or the default screen corner."""
         if not self.isVisible():
             # A saved geometry may belong to a monitor that has since been
             # disconnected; keep the recovery path useful when reopened.
@@ -122,33 +169,81 @@ class FloatingFaceWindow(QWidget):
             self._controls[0].setText("MIC OFF" if self._muted else "MIC ON")
         self.update()
 
+    # ── painting ─────────────────────────────────────────────────────────────
+
+    def _paint_halo(self, p: QPainter, cx: float, cy: float, r: float) -> None:
+        """A soft coloured bloom behind the centrepiece.
+
+        This is what keeps the companion from reading as a cut-out pasted on the
+        desktop: the glow ties it to the screen, and because it is a radial
+        gradient fading to fully transparent the window stays genuinely
+        see-through around it.
+        """
+        ar = r * 2.1
+        grad = QRadialGradient(cx, cy, ar)
+        glow = QColor(self._skin if self._centre == "face" else QColor(C.PRI))
+        grad.setColorAt(0.00, QColor(glow.red(), glow.green(), glow.blue(), 70))
+        grad.setColorAt(0.45, QColor(glow.red(), glow.green(), glow.blue(), 26))
+        grad.setColorAt(1.00, QColor(glow.red(), glow.green(), glow.blue(), 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawEllipse(QPointF(cx, cy), ar, ar)
+
+    def _paint_orbit(self, p: QPainter, cx: float, cy: float, r: float) -> None:
+        """One thin tilted ring — the hologram's stand-in for a pedestal."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.translate(cx, cy)
+        p.rotate(-18.0)
+        p.setPen(QColor(QColor(C.PRI).red(), QColor(C.PRI).green(),
+                        QColor(C.PRI).blue(), 90))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(0, 0), r * 1.28, r * 0.42)
+        p.restore()
+
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._avatar is not None:
+        cx = self.width() / 2
+        cy = self.height() * 0.49
+
+        if self._centre == "face" and self._avatar is not None:
             radius = min(self.width() * 0.37, (self.height() - 34) * 0.43)
-            cy = self.height() * 0.49
-            # A natural warm skin/hair palette and faint mesh lines make the
-            # desktop face read as a clean portrait rather than a cyan wireframe.
-            skin = QColor("#f0c3ad" if self._state in {"SPEAKING", "THINKING"} else "#e5b39a")
-            self._avatar.paint(p, self.width() / 2, cy, radius,
+            self._paint_halo(p, cx, cy, radius)
+            self._paint_orbit(p, cx, cy, radius)
+            # A warm skin tint, chosen by the user, with a darker tone while she
+            # is working so the change of state is visible without a caption.
+            skin = QColor(self._skin)
+            if self._state in {"SPEAKING", "THINKING"}:
+                skin = skin.darker(106)
+            self._avatar.paint(p, cx, cy, radius,
                                skin, QColor("#35231f"), QColor("#120b0a"),
-                               wire_strength=0.16)
-        # A small status light and word sit below the chin; no card, square, or
-        # opaque widget background is painted behind the face.
-        state_color = (QColor(C.RED) if self._muted else
-                       QColor(C.PRI) if self._state == "SPEAKING" else
-                       QColor(C.AMB) if self._state == "THINKING" else QColor(C.GREEN))
-        status = "MIC OFF" if self._muted else self._state
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(state_color)
-        # PyQt6's four-argument drawEllipse takes ints; a float raises
-        # TypeError and takes the whole floating window down with it.
-        p.drawEllipse(int(self.width() / 2 - 42), int(self.height() - 16), 6, 6)
-        p.setPen(state_color)
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.drawText(int(self.width() / 2 - 30), int(self.height() - 10), status[:18])
+                               wire_strength=0.18)
+        elif self._reactor is not None:
+            radius = min(self.width() * 0.34, (self.height() - 40) * 0.36)
+            self._paint_halo(p, cx, cy, radius)
+            self._reactor.paint(p, cx, cy - 6, radius,
+                                QColor(C.PRI), QColor(C.ACC), QColor(C.WHITE),
+                                0.55 if self._state != "SPEAKING" else 1.0,
+                                True, "")
+        else:
+            radius = min(self.width() * 0.37, (self.height() - 34) * 0.43)
+            self._paint_halo(p, cx, cy, radius)
+
+        if self._show_status:
+            state_color = (QColor(C.RED) if self._muted else
+                           QColor(C.PRI) if self._state == "SPEAKING" else
+                           QColor(C.AMB) if self._state == "THINKING" else QColor(C.GREEN))
+            status = "MIC OFF" if self._muted else self._state
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(state_color)
+            p.drawEllipse(int(self.width() / 2 - 42), int(self.height() - 16), 6, 6)
+            p.setPen(state_color)
+            p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            p.drawText(int(self.width() / 2 - 30), int(self.height() - 10), status[:18])
         p.end()
+
+    # ── mouse ────────────────────────────────────────────────────────────────
 
     def enterEvent(self, event):
         for button in self._controls:
@@ -185,7 +280,7 @@ class FloatingFaceWindow(QWidget):
             self.move(point - self._drag_offset)
             event.accept()
             return
-        if self._avatar is not None:
+        if self._avatar is not None and self._centre == "face":
             local = event.position()
             dx = max(-1.0, min(1.0, (local.x() - self.width() / 2) / (self.width() / 2)))
             dy = max(-1.0, min(1.0, (local.y() - self.height() / 2) / (self.height() / 2)))

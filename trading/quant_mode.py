@@ -225,6 +225,7 @@ class QuantMonitor:
 
     def stop(self) -> None:
         self.stop_event.set()
+        _signal_mode(self.player, False)
 
     def _publish(self, text: str, voice: str | None = None) -> None:
         if self.player is None:
@@ -292,9 +293,26 @@ def _clamp_interval(value: Any) -> int:
     return max(_MIN_INTERVAL_MINUTES, min(_MAX_INTERVAL_MINUTES, minutes))
 
 
+def _signal_mode(player, on: bool) -> None:
+    """Tell the interface trading mode changed, if it can be told.
+
+    A monitor started from a context with no interface (a test, a headless run)
+    must not fail because of it.
+    """
+    if player is None:
+        return
+    try:
+        setter = getattr(player, "set_trading_mode", None)
+        if callable(setter):
+            setter(bool(on))
+    except Exception:
+        pass
+
+
 def start_monitor(player=None, interval_minutes: Any = _DEFAULT_INTERVAL_MINUTES) -> tuple[bool, str]:
     global _MONITOR
     interval = _clamp_interval(interval_minutes)
+    _signal_mode(player, True)
     with _LOCK:
         if _MONITOR is not None and _MONITOR.thread.is_alive():
             if _MONITOR.stop_event.is_set():
@@ -312,10 +330,11 @@ def start_monitor(player=None, interval_minutes: Any = _DEFAULT_INTERVAL_MINUTES
                   "No account access or trades are used.")
 
 
-def stop_monitor() -> tuple[bool, str]:
+def stop_monitor(player=None) -> tuple[bool, str]:
     with _LOCK:
         monitor = _MONITOR
         if monitor is None or not monitor.thread.is_alive():
+            _signal_mode(player, False)
             return False, "Read-only Trading Mode is not running."
         monitor.stop()
     return True, "Trading Mode stop requested. Any in-flight public data request will finish before the monitor exits; no trades are involved."
