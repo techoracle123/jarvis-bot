@@ -87,6 +87,8 @@ CORE_TOOLS: tuple[str, ...] = (
     "browser_control",
     "web_search",
     "market_assistant",
+    "market_plan",
+    "market_view",
     "trading_mode",
     "strategy_backtest",
     "paper_trading",
