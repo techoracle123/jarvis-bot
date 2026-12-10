@@ -789,6 +789,8 @@ def format_plan(plan: dict) -> str:
         lines.append("Fundamentals (official sources, no consensus forecast):")
         for event in events[:3]:
             when = str(event.get("starts_at_utc") or event.get("date") or "date unknown")
+            if event.get("date_only"):
+                when += " (date only; the publisher gives no exact time)"
             lines.append(f"  - {event.get('currency')} {event.get('title')} · {when}")
     if plan.get("warnings"):
         lines.append("Watch:")
