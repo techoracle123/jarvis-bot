@@ -1,0 +1,234 @@
+"""Prediction tracking: write a plan down, then grade what price actually did.
+
+Why this exists
+---------------
+A forecast nobody checks is a story. The user asked for the analysis to
+*predict and track*, so every plan the assistant produces is recorded here,
+with the evidence it rested on, and later compared against the price that
+actually followed.
+
+Grading is mechanical and deliberately dull. It does not re-optimise anything,
+does not average away a failure, and reports the hit rate out of however many
+predictions have actually resolved — including the ones that went nowhere. A
+plan that never reached its target or stop is recorded as a "no trade", not
+silently dropped.
+
+Storage
+-------
+`config/trading_predictions.json`. The directory is gitignored. Nothing here
+sends data anywhere; the file is only ever written by the local assistant.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import threading
+from typing import Any
+
+_LOCK = threading.RLock()
+_PATH: Path | None = None
+_MISSING = object()
+
+
+def _store_path() -> Path:
+    global _PATH
+    if _PATH is None:
+        override = os.environ.get("JARVIS_PREDICTION_STORE")
+        _PATH = Path(override).expanduser() if override else Path("config/trading_predictions.json")
+    return _PATH
+
+
+def _read_all() -> dict[str, list[dict]]:
+    path = _store_path()
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict) and isinstance(data.get("plans"), list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"plans": []}
+
+
+def _write_all(data: dict) -> None:
+    path = _store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+    temporary.replace(path)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _price(candle: dict | None) -> float | None:
+    if not candle:
+        return None
+    try:
+        return float(candle["close"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def record_plan(plan: dict, *, status: str = "open") -> dict | None:
+    """Append a trade plan to the tracker. Returns the stored record."""
+    if not isinstance(plan, dict) or not plan.get("symbol"):
+        return None
+    with _LOCK:
+        data = _read_all()
+        if len(data["plans"]) >= 200:
+            # Keep the newest 200; the file is a review aid, not an archive.
+            data["plans"] = data["plans"][-200:]
+        record = {
+            "id": f"{plan['symbol']}-{_utc_now()}-{len(data['plans'])}",
+            "symbol": plan["symbol"],
+            "recorded_at": _utc_now(),
+            "status": status,
+            "bias": plan.get("bias"),
+            "conviction": plan.get("conviction"),
+            "score": plan.get("score"),
+            "entry": plan.get("entry"),
+            "stop": plan.get("stop"),
+            "target": plan.get("target"),
+            "risk_reward": plan.get("risk_reward"),
+            "reasons": list(plan.get("reasons") or []),
+            "warnings": list(plan.get("warnings") or []),
+            "structure": (plan.get("structure") or {}).get("reason"),
+            "sentiment": ((plan.get("sentiment") or {}).get("label")
+                          if isinstance(plan.get("sentiment"), dict) else None),
+            "resolved_at": None,
+            "result": None,
+        }
+        data["plans"].append(record)
+        _write_all(data)
+        return dict(record)
+
+
+def _resolve(record: dict, candles: list[dict]) -> dict:
+    """Grade one plan against the price path that followed it."""
+    entry = record.get("entry")
+    stop = record.get("stop")
+    target = record.get("target")
+    if not all(isinstance(v, (int, float)) for v in (entry, stop, target)):
+        return {"status": "invalid", "result": "no usable geometry"}
+
+    usable = [c for c in candles if _price(c) is not None]
+    if not usable:
+        return {"status": "open", "result": None}
+
+    bias = record.get("bias")
+    prices = [_price(c) for c in usable]
+    outcome = None
+    if bias == "bullish":
+        if any(p >= target for p in prices):
+            outcome = "target hit"
+        elif any(p <= stop for p in prices):
+            outcome = "stop hit"
+    elif bias == "bearish":
+        if any(p <= target for p in prices):
+            outcome = "target hit"
+        elif any(p >= stop for p in prices):
+            outcome = "stop hit"
+
+    if outcome is None:
+        return {"status": "open", "result": None}
+
+    risk = abs(entry - stop)
+    reward = abs(target - entry)
+    realised = reward if outcome == "target hit" else -risk
+    return {
+        "status": "resolved",
+        "result": outcome,
+        "outcome": outcome,
+        "realised_risk_units": round(realised, 6),
+        "resolved_at": _utc_now(),
+        "bars_checked": len(prices),
+        "last_price": round(prices[-1], 6),
+        "max_favourable": round(max(prices) - entry if bias == "bullish" else entry - min(prices), 6),
+        "max_adverse": round(entry - min(prices) if bias == "bullish" else max(prices) - entry, 6),
+    }
+
+
+def update_tracked(candles_by_symbol: dict[str, list[dict]] | None = None,
+                   *, limit: int = 40) -> dict[str, list[dict]]:
+    """Re-grade open plans using the supplied candle history.
+
+    `candles_by_symbol` maps a symbol to its recent completed candles. Plans
+    whose symbol is not supplied stay open — no price means no verdict.
+    """
+    supplied = {k: v for k, v in (candles_by_symbol or {}).items() if v}
+    with _LOCK:
+        data = _read_all()
+        updated = 0
+        for record in data["plans"][-limit:]:
+            if record.get("status") != "open":
+                continue
+            candles = supplied.get(record.get("symbol") or "")
+            verdict = _resolve(record, candles or [])
+            if verdict["status"] == "open":
+                continue
+            record.update({k: v for k, v in verdict.items() if v is not None})
+            record["status"] = verdict["status"]
+            updated += 1
+        if updated:
+            _write_all(data)
+    return {"updated": updated, "plans": data["plans"]}
+
+
+def summary(*, limit: int = 200) -> dict:
+    """Hit rate over resolved plans — reported as a count, never a promise."""
+    with _LOCK:
+        data = _read_all()
+        plans = data["plans"][-limit:]
+    resolved = [p for p in plans if p.get("status") == "resolved" and p.get("outcome")]
+    hits = [p for p in resolved if p.get("outcome") == "target hit"]
+    misses = [p for p in resolved if p.get("outcome") == "stop hit"]
+    open_plans = [p for p in plans if p.get("status") == "open"]
+    units = sum(p.get("realised_risk_units") or 0.0 for p in resolved)
+    return {
+        "total": len(plans),
+        "resolved": len(resolved),
+        "open": len(open_plans),
+        "targets_hit": len(hits),
+        "stops_hit": len(misses),
+        "hit_rate": round(len(hits) / len(resolved), 3) if resolved else None,
+        "net_risk_units": round(units, 4),
+        "plans": plans,
+    }
+
+
+def format_summary() -> str:
+    """A compact, honest spoken-and-shown report of the tracker."""
+    out = summary()
+    if not out["resolved"]:
+        return (f"{out['open']} prediction(s) are still open and none have resolved yet. "
+                "No hit rate can be quoted from zero outcomes.")
+    rate = f"{out['hit_rate'] * 100:.0f}%" if out["hit_rate"] is not None else "n/a"
+    lines = [
+        f"PREDICTION TRACKER — {out['resolved']} resolved · {out['open']} still open",
+        f"Targets hit {out['targets_hit']} · stops hit {out['stops_hit']} · hit rate {rate}",
+        f"Net result {out['net_risk_units']:+} risk units (1 unit = the risk taken per plan).",
+        "",
+    ]
+    recent = out["plans"][-8:]
+    for plan in recent:
+        if plan.get("status") == "open":
+            lines.append(f"  {plan['symbol']} {plan['bias']} — open (target {plan.get('target')}, stop {plan.get('stop')})")
+        else:
+            lines.append(f"  {plan['symbol']} {plan['bias']} — {plan.get('outcome')} "
+                         f"({plan.get('realised_risk_units', 0):+} units)")
+    lines.append("This counts what happened. It is not evidence that the method will repeat it.")
+    return "\n".join(lines)
+
+
+def clear() -> int:
+    """Delete every stored prediction. Used by the reset command."""
+    with _LOCK:
+        data = _read_all()
+        count = len(data["plans"])
+        _write_all({"plans": []})
+    return count

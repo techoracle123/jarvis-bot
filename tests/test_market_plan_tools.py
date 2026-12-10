@@ -1,0 +1,137 @@
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+from actions import market_plan, market_plan_status, market_view
+from trading import tracker
+from tests.test_intelligence import _uptrend
+
+
+def _market(rows=None, symbol="frxEURUSD", display="Euro / US Dollar"):
+    rows = rows if rows is not None else _uptrend()
+    return {"symbol": symbol, "display_name": display, "timeframe": "1h",
+            "granularity": 3600, "source": "Deriv public market-data API",
+            "candles": rows, "received_epoch": rows[-1]["time"] + 3600}
+
+
+class MarketPlanToolTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        tracker._PATH = None
+
+    def test_plan_is_built_and_tracked(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("EURUSD", out)
+        self.assertIn("TRACKED as", out)
+        self.assertEqual(tracker.summary()["open"], 1)
+
+    def test_missing_symbol_asks(self):
+        out = market_plan.market_plan({})
+        self.assertIn("which one", out.lower())
+
+    def test_feed_failure_does_not_invent_a_plan(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", side_effect=OSError("offline")):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("could not be read", out)
+        self.assertEqual(tracker.summary()["total"], 0)
+
+    def test_too_few_candles_is_refused(self):
+        rows = _uptrend()[:20]
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market(rows)):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("too few", out)
+
+    def test_unsupported_timeframe_falls_back_to_1h(self):
+        seen = {}
+
+        def fake_history(symbol, timeframe="1h", bars=200):
+            seen["timeframe"] = timeframe
+            return _market()
+
+        with mock.patch.object(market_plan.MarketFeed, "history", side_effect=fake_history):
+            market_plan.market_plan({"symbol": "EURUSD", "timeframe": "7m"})
+        self.assertEqual(seen["timeframe"], "1h")
+
+    def test_risk_reward_is_clamped_to_the_supported_range(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
+            market_plan.market_plan({"symbol": "EURUSD", "risk_reward": 99})
+            market_plan.market_plan({"symbol": "EURUSD", "risk_reward": 0.1})
+        plans = tracker.summary()["plans"]
+        self.assertEqual(plans[0]["risk_reward"], 5.0)
+        self.assertGreaterEqual(plans[1]["risk_reward"], 1.0)
+
+    def test_report_states_the_layers_and_the_disclaimer(self):
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
+            out = market_plan.market_plan({"symbol": "EURUSD"})
+        self.assertIn("ICT structure", out)
+        self.assertIn("not advice", out)
+        self.assertIn("no order is placed", out.lower())
+
+    def test_player_receives_content_not_just_a_return_value(self):
+        player = mock.Mock()
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
+            market_plan.market_plan({"symbol": "EURUSD"}, player=player)
+        player.show_content.assert_called_once()
+        player.write_log.assert_called_once()
+
+
+class MarketPlanStatusToolTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tracker._PATH = pathlib.Path(self.tmp.name) / "predictions.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        tracker._PATH = None
+
+    def test_status_reports_an_empty_tracker_honestly(self):
+        out = market_plan_status.market_plan_status({})
+        self.assertIn("none have resolved", out)
+
+    def test_status_grades_a_recorded_plan(self):
+        tracker.record_plan({"symbol": "EURUSD", "bias": "bullish", "entry": 1.0,
+                             "stop": 0.9, "target": 1.2, "risk_reward": 2.0,
+                             "reasons": [], "warnings": []})
+        out = market_plan_status.market_plan_status({"symbols": ["EURUSD"]})
+        self.assertIn("resolved", out)
+
+    def test_clear_is_explicit(self):
+        tracker.record_plan({"symbol": "EURUSD", "bias": "bullish", "entry": 1.0,
+                             "stop": 0.9, "target": 1.2, "reasons": [], "warnings": []})
+        out = market_plan_status.market_plan_clear({})
+        self.assertIn("Cleared 1", out)
+        self.assertEqual(tracker.summary()["total"], 0)
+
+    def test_status_never_raises_when_the_feed_is_down(self):
+        with mock.patch.object(market_plan_status.MarketFeed, "history", side_effect=OSError("down")):
+            out = market_plan_status.market_plan_status({"symbols": ["EURUSD"]})
+        self.assertIn("none have resolved", out)
+
+
+class MarketViewToolTests(unittest.TestCase):
+    def test_missing_symbol_asks(self):
+        self.assertIn("which currency pair", market_view.market_view({}))
+
+    def test_reports_the_analysis(self):
+        payload = {"symbol": "EURUSD", "interval": "1h", "as_of": "now",
+                   "recommend": "BUY", "indicators": {"RSI": 55.0}}
+        with mock.patch.object(market_view.MarketFeed, "analysis", return_value=payload):
+            out = market_view.market_view({"symbol": "EURUSD"})
+        self.assertIn("TRADINGVIEW", out)
+        self.assertIn("buy", out.lower())
+
+    def test_unavailable_feed_says_so(self):
+        payload = {"source": "TradingView", "error": "offline"}
+        with mock.patch.object(market_view.MarketFeed, "analysis", return_value=payload):
+            out = market_view.market_view({"symbol": "EURUSD"})
+        self.assertIn("offline", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

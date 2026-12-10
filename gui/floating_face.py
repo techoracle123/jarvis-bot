@@ -233,7 +233,9 @@ class FloatingFaceWindow(QWidget):
         if self._show_status:
             state_color = (QColor(C.RED) if self._muted else
                            QColor(C.PRI) if self._state == "SPEAKING" else
-                           QColor(C.AMB) if self._state == "THINKING" else QColor(C.GREEN))
+                           QColor(C.AMB) if self._state == "THINKING" else
+                           QColor(C.PRI_DIM) if self._state == "SLEEPING" else
+                           QColor(C.GREEN))
             status = "MIC OFF" if self._muted else self._state
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(state_color)

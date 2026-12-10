@@ -58,20 +58,43 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
         r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet|what's up|what is up|"
         r"resume voice|resume replies|resume answering|you can reply now|you can speak now|talk to me|speak to me|"
         r"stop listen only|stop quiet listening|exit listen only|leave listen only|end listen only|"
+        r"switch out of listen(?:ing)?(?: only|-only)? mode|switch out of quiet listening|"
+        r"exit quiet listening|leave quiet listening|stop listening mode|"
         r"normal mode|back to normal)\b",
         value,
     ):
         return VoiceCommand("resume_output")
 
-    if re.match(r"^(?:turn off teaching mode|stop teaching mode|teaching mode off|exit teaching mode|normal assistant mode)\b", value):
+    if re.match(
+        r"^(?:turn off teaching mode|stop teaching mode|teaching mode off|exit teaching mode|"
+        r"switch out of teaching mode|leave teaching mode|stop teaching|turn teaching off|"
+        r"teach mode off|teach mode out|normal assistant mode)\b",
+        value,
+    ):
         return VoiceCommand("teaching_mode_off")
 
-    if re.match(r"^(?:turn on teaching mode|start teaching mode|teaching mode on|teaching mode|be my teaching assistant|switch to teacher mode)\b", value):
+    if re.match(
+        r"^(?:turn on teaching mode|start teaching mode|teaching mode on|teaching mode|"
+        r"be my teaching assistant|switch to teacher mode|switch to teaching mode|"
+        r"switch to teach mode|enter teaching mode|go into teaching mode|"
+        r"activate teaching mode|teach mode(?: on)?|switch teach mode on|"
+        r"i am teaching|i'm teaching|let's teach)\b",
+        value,
+    ):
         return VoiceCommand("teaching_mode_on")
+
+    if re.match(
+        r"^(?:wake up|wake up now|wake yourself up|you can wake up|you're awake|you are awake|"
+        r"i'm awake|i am awake|resume responding|start responding|talk to me again)\b",
+        value,
+    ):
+        return VoiceCommand("wake_up")
 
     if re.match(
         r"^(?:stay in listening mode|listen only|listen-only|listen quietly|quietly listen|"
         r"listen mode(?: on)?|listen only mode|listen-only mode|go listen only|enter listen(?: only|-only)? mode|"
+        r"switch to listen(?:ing)?(?: only|-only)? mode|switch to quiet listening|switch to quiet listen|"
+        r"enter quiet listening|go quiet|quiet mode on|quiet mode|"
         r"quiet listen|quiet listening|silent listening|just listen|only listen|listen to me|"
         r"listen without (?:talking|speaking|saying anything)|listen (?:but|and) (?:don't|do not) (?:talk|speak|say anything)|"
         r"listen and stay quiet|stay quiet and listen|stay silent while i (?:talk|speak)|"
@@ -83,8 +106,17 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     ):
         return VoiceCommand("listen_only_on")
 
-    if re.match(r"^(?:stop listening|pause listening|don't listen|do not listen|mute (?:the )?(?:mic|microphone)|mute for|go mute|go to sleep|sleep now|sleep for)\b", value):
+    if re.match(r"^(?:stop listening|pause listening|don't listen|do not listen|mute (?:the )?(?:mic|microphone)|mute for|go mute)\b", value):
         return VoiceCommand("mute_mic", _duration(value, 300))
+
+    # Sleep is NOT a microphone mute. The user wants the assistant to keep
+    # listening — and to hear "wake up" — while giving no replies at all.
+    if re.match(
+        r"^(?:go to sleep|sleep now|sleep|you can sleep now|you can go to sleep|"
+        r"go to standby|standby mode|enter sleep mode|sleep mode)\b",
+        value,
+    ):
+        return VoiceCommand("sleep", _duration(value, 0))
 
     if re.match(r"^(?:be quiet|keep quiet|stop talking|stop speaking|stop your voice)\b", value):
         return VoiceCommand("quiet_output", _duration(value, 0))

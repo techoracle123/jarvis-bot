@@ -1,4 +1,11 @@
-"""Voice-controlled start/stop/status for the read-only quant market monitor."""
+"""Voice-controlled start/stop/status for the read-only quant market monitor.
+
+The monitor's scan is unchanged: the same bounded, deterministic survey of the
+Deriv universe. What changed is that entering trading mode now also produces an
+institutional plan the user can act on mentally — see actions/market_plan.py —
+because "switch to trading mode" that only prints an indicator table is not a
+mode change.
+"""
 from __future__ import annotations
 
 from core import outcome
@@ -32,6 +39,7 @@ TOOL = {
         "then repeats at the requested interval (default 15 minutes; allowed 5–60). The dashboard includes trend/volatility regimes, synthetic return fingerprints, gap checks, and exploratory aligned correlations/lead-lag associations; none imply causation. It gives an initial spoken summary and later summaries when market-state aggregates change. Stocks are not included in this version. "
         "The scanner is a deterministic quant summary of completed 1-hour candles using SMA20/SMA50 structure, RSI14 and ATR14. It is descriptive, not predictive, "
         "not financial advice, and not a trade signal. It uses Deriv public read-only data only: no account authorization, proposals, order placement, or trade management. "
+        "For a directional call with entry, stop and target, use the market_plan tool instead of this one; this tool only surveys conditions. "
         "Use operation=status to report whether monitoring is active, and operation=stop when the user exits trading mode."
     ),
     "parameters": {

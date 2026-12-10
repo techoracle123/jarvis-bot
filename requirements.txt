@@ -16,6 +16,9 @@ numpy>=1.24,<3
 google-genai>=2.8.0,<3
 # Public Deriv market-data WebSocket adapter (read-only; no account scope).
 websockets>=13,<16
+# Optional second market feed (TradingView public technical screen). The app
+# runs without it; trading/feed.py reports it as unavailable if it is missing.
+tradingview-ta>=3.3
 tzdata>=2024.1,<2030; sys_platform == "win32"  # IANA zones for UTC conversion on Windows
 # Declared even though google-genai already installs it. providers/ imports it
 # directly, and a package you import is a package you depend on — relying on

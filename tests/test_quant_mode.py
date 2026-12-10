@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from actions import trading_mode
 from trading import quant_mode
+from tests.test_intelligence import _chop, _downtrend, _uptrend
 
 
 class _Provider:
@@ -52,6 +53,39 @@ class QuantModeTests(unittest.TestCase):
         self.assertIn("not a prediction", text)
         self.assertIn("bullish structure", voice)
         self.assertEqual(signature[0], 1)
+
+    def test_dashboard_reports_no_direction_rather_than_forcing_one(self):
+        results = [{"symbol": "frxEURUSD", "name": "EUR/USD", "kind": "forex",
+                    "bias": "bullish structure", "rsi": 55, "quote_fresh": True,
+                    "_candles": []}]
+        text, voice, _signature = quant_mode._render_dashboard(results, 1, 0, 15)
+        self.assertIn("DIRECTIONAL READ: none", text)
+        self.assertIn("mixed, which is a real result", text)
+        self.assertIn("No instrument had enough agreeing layers", voice)
+        self.assertIn("flat answer is the honest one", voice)
+
+    def test_dashboard_speaks_the_strongest_read_with_its_geometry(self):
+        results = [{"symbol": "frxEURUSD", "name": "EUR/USD", "kind": "forex",
+                    "bias": "bullish structure", "rsi": 55, "quote_fresh": True,
+                    "_candles": _uptrend()}]
+        text, voice, signature = quant_mode._render_dashboard(results, 1, 0, 15)
+        self.assertIn("DIRECTIONAL READS (1 instrument", text)
+        self.assertIn("My strongest read is frxEURUSD", voice)
+        self.assertIn("not a promise", voice)
+        # The signature must change with the call, or the monitor would not
+        # notice the read had changed and would stay silent about it.
+        self.assertIsNotNone(signature[-1])
+        self.assertEqual(signature[-1][1], "bullish")
+
+    def test_ranked_plans_are_strongest_first(self):
+        results = [
+            {"symbol": "weak", "name": "Weak", "kind": "forex", "_candles": _chop()},
+            {"symbol": "strong", "name": "Strong", "kind": "forex", "_candles": _downtrend()},
+            {"symbol": "mid", "name": "Mid", "kind": "forex", "_candles": _uptrend()},
+        ]
+        ranked = quant_mode._ranked_plans(results)
+        self.assertEqual([p["symbol"] for p in ranked], ["strong", "mid"])
+        self.assertEqual(quant_mode._ranked_plans(results, limit=1)[0]["symbol"], "strong")
 
     def test_scan_interval_is_bounded(self):
         self.assertEqual(quant_mode._clamp_interval("1"), 5)

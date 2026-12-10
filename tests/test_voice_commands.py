@@ -62,6 +62,38 @@ class VoiceCommandTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(parse_voice_command(phrase).action, "resume_output")
 
+    def test_switch_phrases_enter_and_leave_teaching_mode(self):
+        # "switch to teaching mode" used to return None, so the assistant only
+        # *said* it had switched and the button never moved.
+        for phrase in ("switch to teaching mode", "switch to teach mode",
+                       "enter teaching mode", "teach mode on", "let's teach"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "teaching_mode_on")
+        for phrase in ("switch out of teaching mode", "exit teaching mode",
+                       "teach mode off", "stop teaching"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "teaching_mode_off")
+
+    def test_switch_phrases_enter_and_leave_quiet_listening(self):
+        for phrase in ("switch to listen only mode", "switch to quiet listening",
+                       "enter quiet listening", "go quiet", "quiet mode"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "listen_only_on")
+        for phrase in ("switch out of listening mode", "exit quiet listening",
+                       "leave quiet listening", "stop quiet listening"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "resume_output")
+
+    def test_sleep_keeps_listening_and_wake_up_resumes(self):
+        # Sleep must NOT be a microphone mute: the whole point is that she keeps
+        # listening so she can hear "wake up".
+        for phrase in ("go to sleep", "sleep now", "you can sleep now", "go to standby"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "sleep")
+        self.assertEqual(parse_voice_command("wake up").action, "wake_up")
+        self.assertEqual(parse_voice_command("you can wake up").action, "wake_up")
+        self.assertNotEqual(parse_voice_command("go to sleep").action, "mute_mic")
+
     def test_diagnostics_phrases_report_the_mode_state(self):
         for phrase in ("what mode are you in", "mode status", "diagnostics",
                        "system check", "report your modes"):

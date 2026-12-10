@@ -179,9 +179,19 @@ def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:
     return fn(parameters=parameters, **kwargs)
 
 
-def _validate(module, filename: str) -> ActionRecord:
+def _tool_dicts(module) -> list[dict]:
+    """Every tool declaration a module exposes: TOOL, TOOL_STATUS, TOOL_CLEAR, TOOL_VIEW."""
+    found = []
+    for name in ("TOOL", "TOOL_STATUS", "TOOL_CLEAR", "TOOL_VIEW"):
+        tool = getattr(module, name, None)
+        if isinstance(tool, dict):
+            found.append(tool)
+    return found
+
+
+def _validate(module, filename: str, tool: dict | None = None) -> ActionRecord:
     """Returns an ActionRecord; .valid=False + .error set on any problem. Never raises."""
-    tool = getattr(module, "TOOL", None)
+    tool = tool if isinstance(tool, dict) else getattr(module, "TOOL", None)
     if not isinstance(tool, dict):
         return ActionRecord(name=Path(filename).stem, file=filename,
                             error="No module-level TOOL dict (not a discoverable action).")
@@ -252,15 +262,26 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
             if getattr(module, "TOOL", None) is None:
                 continue   # not an action file — a helper/capture-only module
 
-            rec = _validate(module, path.name)
-
-            if rec.valid and rec.name in reserved:
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' collides with a reserved core tool — rejected.")
-            elif rec.valid and rec.name in valid:
-                other = valid[rec.name].file
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' already used by action '{other}' — rejected.")
+            # One file may expose several closely related tools — a command plus
+            # its status/reset counterpart — as TOOL, TOOL_STATUS, TOOL_CLEAR.
+            # Each is validated and registered independently, so a bad second
+            # declaration cannot silently take the first one down.
+            for tool in _tool_dicts(module):
+                rec = _validate(module, path.name, tool)
+                if rec.valid and rec.name in reserved:
+                    rec = ActionRecord(name=rec.name, file=path.name,
+                                       error=f"Name '{rec.name}' collides with a reserved core tool — rejected.")
+                elif rec.valid and rec.name in valid:
+                    other = valid[rec.name].file
+                    rec = ActionRecord(name=rec.name, file=path.name,
+                                       error=f"Name '{rec.name}' already used by action '{other}' — rejected.")
+                all_records.append(rec)
+                if rec.valid:
+                    valid[rec.name] = rec
+                    logger(f"Action loaded: {rec.name} ({path.name})")
+                else:
+                    logger(f"Action rejected: {rec.name or path.stem} ({path.name}) — {rec.error}")
+            continue
 
         except Exception as e:
             rec = ActionRecord(name=path.stem, file=path.name,

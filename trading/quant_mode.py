@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from trading.analysis import analyze
+from trading.intelligence import build_trade_plan, format_plan
 from trading.market_data import DerivPublicData
 from trading.research import cross_market_report, market_profile, quality_report
 
@@ -116,6 +117,43 @@ def _scan_once(provider: DerivPublicData, stop_event: threading.Event) -> tuple[
     return results, len(instruments), failed, relations
 
 
+def _ranked_plans(results: list[dict], limit: int = 3) -> list[dict]:
+    """Every directional read in the scan, strongest agreement first.
+
+    The dashboard is a survey; these are the survey's answer to "so what do you
+    think". Only plans with real geometry are eligible, and a flat market is
+    reported as flat rather than forced into a direction.
+    """
+    ranked = []
+    for row in results:
+        if row.get("error") or not row.get("_candles"):
+            continue
+        try:
+            plan = build_trade_plan(row["symbol"], row["_candles"])
+        except Exception:
+            continue
+        if plan.get("bias") not in {"bullish", "bearish"}:
+            continue
+        ranked.append((abs(plan.get("score") or 0), plan))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [plan for _score, plan in ranked[:limit]]
+
+
+def _strongest_plan(results: list[dict]) -> dict | None:
+    ranked = _ranked_plans(results, limit=1)
+    return ranked[0] if ranked else None
+
+
+def _plan_block(plans: list[dict]) -> list[str]:
+    if not plans:
+        return ["", "DIRECTIONAL READ: none. No instrument in this scan had enough agreeing layers "
+                "for a call — the markets were mixed, which is a real result, not a scan failure."]
+    lines = ["", f"DIRECTIONAL READS ({len(plans)} instrument{'s' if len(plans) != 1 else ''}, strongest first):"]
+    for plan in plans:
+        lines.append(f"  {format_plan(plan).replace(chr(10), chr(10) + '  ')}")
+    return lines
+
+
 def _bias_key(result: dict) -> str:
     bias = str(result.get("bias", ""))
     if bias.startswith("bullish"):
@@ -185,21 +223,33 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
         if leaders:
             _, value, label, samples = max(leaders)
             lines.append(f"  Largest next-aligned-sample lag association: {label} {value:+.2f} across {samples} samples; not causal evidence.")
+    lines.extend(_plan_block(_ranked_plans(results)))
     lines.extend([
         "",
-        "Method: deterministic SMA20/SMA50 structure, RSI14 and ATR14 from completed candles; descriptive, not a prediction.",
+        "Method: deterministic SMA20/SMA50 structure, RSI14 and ATR14 from completed candles; descriptive, not a prediction. "
+        "The strongest read above adds ICT structure, order blocks, fair value gaps, liquidity, premium/discount and an "
+        "order-flow proxy; it is a hypothesis with a stop and a target, not a signal.",
         "No broker login, account access, order placement, or trade management. Stocks are not included in this version.",
     ])
     text = "\n".join(lines)
     if len(text) > 3900:
         # Retain every scan's totals and method, but keep the UI payload bounded.
         text = text[:3700] + "\n… Dashboard list shortened for display; all eligible feed instruments were still scanned."
+    strongest = _strongest_plan(results)
     voice = (f"The read-only quant scan checked {len(successful)} of {total} Deriv Forex and synthetic markets. "
              f"It found {counts['bullish']} with bullish structure, {counts['bearish']} with bearish structure, "
              f"and {counts['mixed']} mixed or range-bound; {elevated_vol} show elevated recent volatility. "
              f"{failed} instruments were unavailable. "
-             "These are descriptive indicator conditions, not predictions or trade instructions. "
-             + (f"Monitoring will refresh in {interval_minutes} minutes." if not stopped else "Trading mode is stopped."))
+             "These are descriptive indicator conditions, not trade instructions. ")
+    if strongest is None:
+        voice += ("No instrument had enough agreeing layers for a directional call in this scan — "
+                  "the markets were mixed, and a flat answer is the honest one. ")
+    else:
+        voice += (f"My strongest read is {strongest['symbol']}, {strongest['bias']}, "
+                  f"conviction {strongest['conviction']}: entry {strongest['entry']}, "
+                  f"stop {strongest['stop']}, target {strongest['target']}. "
+                  "It is a hypothesis with a stop, not a promise. ")
+    voice += (f"Monitoring will refresh in {interval_minutes} minutes." if not stopped else "Trading mode is stopped.")
     relation_signature = tuple((item["left"], item["right"], round(item["correlation"], 2))
                                for item in (relations or {}).get("pairs", [])[:4]
                                if item.get("correlation") is not None)
@@ -207,7 +257,9 @@ def _render_dashboard(results: list[dict], total: int, failed: int,
                  tuple(sorted((row["symbol"], _bias_key(row),
                                row.get("profile", {}).get("regime"),
                                row.get("profile", {}).get("volatility")) for row in successful)),
-                 relation_signature)
+                 relation_signature,
+                 (strongest["symbol"], strongest["bias"], strongest["target"])
+                 if strongest else None)
     return text, voice, signature
 
 

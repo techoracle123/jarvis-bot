@@ -10,6 +10,8 @@ config/whatsapp_web/
 
 # Per-user settings and assistant memory.
 config/trading.json
+# The prediction tracker's local history: per-machine review data.
+config/trading_predictions.json
 memory/long_term.json
 memory/routines.json
 memory/*.db

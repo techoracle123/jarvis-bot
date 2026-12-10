@@ -1321,9 +1321,16 @@ class MainWindow(QMainWindow):
         self._teaching_mode_active = bool(enabled)
         if hasattr(self, "_teaching_mode_btn"):
             self._teaching_mode_btn.setChecked(self._teaching_mode_active)
-            self._teaching_mode_btn.setText("TEACH: ON" if enabled else "TEACH MODE")
+            # A mode that is ON must look ON. "TEACH: ON" next to an unlit
+            # button read as an announcement rather than a switch.
+            self._teaching_mode_btn.setText("TEACH · ON" if enabled else "TEACH")
             self._teaching_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
             self._teaching_mode_btn.adjustSize()
+            self._teaching_mode_btn.setToolTip(
+                "Teaching mode is ON — Adesuwa stays silent unless addressed by name or asked for her view."
+                if enabled else
+                "Teaching mode is off — click to let Adesuwa take classroom questions."
+            )
 
     def _toggle_always_on_top(self):
         self._always_on_top = not self._always_on_top
@@ -2280,8 +2287,11 @@ class MainWindow(QMainWindow):
         self._mode_state = dict(state or {})
         teaching = bool(self._mode_state.get("teaching"))
         listen_only = bool(self._mode_state.get("listen_only"))
+        sleeping = bool(self._mode_state.get("sleeping"))
         trading = bool(self._mode_state.get("trading"))
         active = []
+        if sleeping:
+            active.append("SLEEP")
         if teaching:
             active.append("TEACH")
         if listen_only:
@@ -2295,11 +2305,16 @@ class MainWindow(QMainWindow):
         # Keep the header switches honest about the same state.
         if hasattr(self, "_teaching_mode_btn"):
             self._teaching_mode_btn.setChecked(teaching)
+            self._teaching_mode_btn.setText("TEACH · ON" if teaching else "TEACH")
             self._teaching_mode_btn.setStyleSheet(btn_css("on" if teaching else "off", "center"))
+            self._teaching_mode_btn.adjustSize()
         if hasattr(self, "_listen_mode_btn"):
-            self._listen_mode_btn.setChecked(listen_only)
-            self._listen_mode_btn.setText("RESUME" if listen_only else "LISTEN")
-            self._listen_mode_btn.setStyleSheet(btn_css("on" if listen_only else "off", "center"))
+            # Sleeping is quiet listening with a different name, so the switch
+            # shows as on in both — but the MODE row says which one it is.
+            quiet_on = listen_only or sleeping
+            self._listen_mode_btn.setChecked(quiet_on)
+            self._listen_mode_btn.setText("RESUME" if quiet_on else "LISTEN")
+            self._listen_mode_btn.setStyleSheet(btn_css("on" if quiet_on else "off", "center"))
             self._listen_mode_btn.adjustSize()
         if hasattr(self, "_trading_mode_btn"):
             self._trading_mode_btn.setChecked(trading)
@@ -2311,6 +2326,7 @@ class MainWindow(QMainWindow):
         lines = [
             f"Teaching mode: {'ON' if s.get('teaching') else 'off'}",
             f"Quiet listening: {'ON' if s.get('listen_only') else 'off'}",
+            f"Sleeping: {'ON' if s.get('sleeping') else 'no'}",
             f"Trading mode: {'ON' if s.get('trading') else 'off'}",
             f"Interrupt sensitivity: {s.get('sensitivity') or '--'}",
             f"Last classroom verdict: {s.get('last_verdict') or 'none yet'}",

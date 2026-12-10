@@ -1,0 +1,192 @@
+"""Institutional market plan: structure, concepts, flow, sentiment — and tracking.
+
+The older tools describe the past (SMA/RSI/ATR) or simulate a fixed rule. This
+one answers the question the user actually asks: *what do you expect next, at
+what level, and why* — then writes the answer down so it can be checked.
+
+Nothing here is a probability, a signal, or an order. The plan is recorded in
+the prediction tracker so the assistant can later say how many of its own
+calls were right. No account is accessed and no trade is placed.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+import tempfile
+import time
+
+from core import outcome
+from trading.feed import MarketFeed, format_analysis
+from trading.intelligence import build_trade_plan, format_plan, norm_candles
+from trading.market_data import MarketDataError
+from trading.plan_chart import write_plan_chart
+from trading.tracker import record_plan, summary as tracker_summary, update_tracked
+
+_SUPPORTED_TIMEFRAMES = ("5m", "15m", "30m", "1h", "4h", "1d")
+_MAX_BARS = 500
+
+
+def _utc(epoch) -> str:
+    try:
+        return datetime.fromtimestamp(int(epoch), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "unknown time"
+
+
+def _clean_symbol(requested: str) -> str:
+    """Uppercase, slash-free, whitespace-free — the form Deriv resolves."""
+    return "".join(str(requested or "").upper().split()).replace("/", "")
+
+
+def _format_report(plan: dict, market: dict, headlines=None) -> str:
+    lines = [format_plan(plan)]
+    if headlines:
+        sentiment = plan.get("sentiment") or {}
+        lines.append("")
+        lines.append("HEADLINES CONSIDERED (keyword-scored, not read by a model):")
+        for item in headlines[:5]:
+            lines.append(f"  - {item}")
+        lines.append(f"Sentiment label: {sentiment.get('label')} · score {sentiment.get('score')}")
+    structure = plan.get("structure") or {}
+    if structure.get("reason"):
+        lines.append("")
+        lines.append(f"Structure read: {structure['reason']}.")
+    flow = plan.get("flow") or {}
+    if flow:
+        lines.append(
+            f"Order flow: {flow.get('aggression')} · delta {flow.get('delta_total'):.5f} over the "
+            f"recent window · {flow.get('note')}."
+        )
+    concepts = plan.get("concepts") or {}
+    blocks = concepts.get("order_blocks") or []
+    gaps = concepts.get("fair_value_gaps") or []
+    pools = concepts.get("liquidity_pools") or []
+    lines.append(
+        f"Concepts: {len(blocks)} order block(s), {len(gaps)} fair value gap(s), "
+        f"{len(pools)} liquidity pool(s) detected in the sample."
+    )
+    lines.append("")
+    lines.append(
+        f"Data: {market.get('display_name') or market.get('symbol')} · {market.get('timeframe')} · "
+        f"{len(market.get('candles') or [])} completed candles · "
+        f"{_utc((market.get('candles') or [{}])[-1].get('epoch')) if market.get('candles') else 'unknown'} · "
+        f"{market.get('source', 'public feed')}"
+    )
+    lines.append(
+        "Layers: ICT structure (swings/BOS/CHoCH), SMC (order blocks, fair value gaps, liquidity, "
+        "premium/discount), momentum (EMA/RSI/MACD), order-flow proxy, headline keywords. "
+        "Each layer can disagree; conviction comes from how many agree."
+    )
+    lines.append("No account is accessed and no order is placed. This is a hypothesis, not advice.")
+    return "\n".join(lines)
+
+
+def market_plan(parameters: dict, player=None, **_context) -> str:
+    """Build and record a directional plan for one instrument."""
+    params = parameters or {}
+    requested = _clean_symbol(params.get("symbol") or params.get("instrument") or "")
+    timeframe = str(params.get("timeframe") or "1h").strip().lower()
+    if timeframe not in _SUPPORTED_TIMEFRAMES:
+        timeframe = "1h"
+    if not requested:
+        return outcome.ask("market_plan", "which one Forex or synthetic instrument to analyse")
+
+    source = str(params.get("source") or "").strip().casefold()
+    feed = MarketFeed("tradingview" if source.startswith("trad") else "deriv")
+    bars = max(120, min(_MAX_BARS, int(params.get("bars") or 400)))
+    risk_reward = float(params.get("risk_reward") or 2.0)
+    risk_reward = max(1.0, min(5.0, risk_reward))
+
+    try:
+        market = feed.history(requested, timeframe, bars)
+    except (ValueError, MarketDataError) as exc:
+        return outcome.failed("market_plan", str(exc), symbol=requested)
+    except Exception as exc:
+        return outcome.failed("market_plan",
+                              f"the public feed could not be read ({type(exc).__name__}); no plan was formed",
+                              symbol=requested)
+
+    rows = list(market.get("candles") or [])
+    granularity = int(market.get("granularity") or 0)
+    received = time.time()
+    # Drop a candle that had not closed when the feed answered: it is not evidence.
+    if rows and granularity and int(rows[-1].get("epoch") or 0) + granularity > received:
+        rows = rows[:-1]
+    if len(rows) < 60:
+        return outcome.failed("market_plan", "the feed returned too few completed candles for a structural read",
+                              symbol=requested)
+    market["candles"] = rows
+
+    headlines = None
+    if params.get("include_headlines") is True:
+        try:
+            from actions.web_search import news_results
+            headlines = [row.get("title") for row in news_results(f"{requested} news today", 5)
+                         if row.get("title")]
+        except Exception:
+            headlines = None
+
+    plan = build_trade_plan(market.get("symbol") or requested, rows,
+                            title=market.get("display_name") or "",
+                            headlines=headlines, risk_reward=risk_reward,
+                            pip_size=int((market.get("quote") or {}).get("pip_size") or 0))
+    plan["timeframe"] = timeframe
+    plan["source"] = feed.source_name()
+    # Recorded before any optional display work, so a chart failure can never
+    # cost the user the record of what was called.
+    record = record_plan(plan)
+
+    report = _format_report(plan, market, headlines)
+    if record:
+        report += f"\n\nTRACKED as {record['id']} — it stays open until price reaches the stop or target."
+
+    if player:
+        title = f"PLAN — {market.get('display_name') or requested}"
+        try:
+            player.show_content(title, report)
+            player.write_log(f"SYS: Read-only institutional plan recorded for {plan['symbol']}; no order placed.")
+        except Exception:
+            pass
+        # The chart is a separate, optional step: it must never block the panel
+        # or the record above, and a failure here must not be reported as a
+        # failure to produce the plan.
+        try:
+            target = os.path.join(tempfile.gettempdir(),
+                                  f"plan-{plan['symbol']}-{int(time.time())}.svg")
+            write_plan_chart(plan, rows, target)
+            with open(target, encoding="utf-8") as handle:
+                svg = handle.read()
+            if callable(getattr(player, "show_market_chart", None)):
+                player.show_market_chart(title, svg, report)
+        except Exception as exc:
+            print(f"[MarketPlan] Chart could not be drawn: {type(exc).__name__}: {exc}")
+    return report
+
+
+TOOL = {
+    "name": "market_plan",
+    "tier": "core",
+    "brief": "Form an institutional trade plan with entry, stop, target, and the reasons for each.",
+    "description": (
+        "Use when the user asks what you think happens next in a market, for a prediction, a trade idea, "
+        "or a target and stop. Combine ICT structure (swings, BOS, CHoCH), SMC concepts (order blocks, fair "
+        "value gaps, liquidity pools, premium/discount vs range equilibrium), momentum (EMA20/50/200, RSI, "
+        "MACD), a candle-based order-flow proxy, and optional headline keywords. Always give entry, stop and "
+        "target levels with the reasons, and state conviction and which layers disagreed. A flat market is a "
+        "valid answer: say 'no trade' instead of inventing a direction. The plan is recorded in the prediction "
+        "tracker so it can be graded later. Read-only: no account, no order, no trade management. Never claim "
+        "certainty or imply the plan will be right."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "symbol": {"type": "STRING", "description": "Instrument, e.g. EURUSD. Required."},
+            "timeframe": {"type": "STRING", "description": "5m | 15m | 30m | 1h | 4h | 1d. Default 1h."},
+            "bars": {"type": "INTEGER", "description": "Candles to analyse, 120–500. Default 400."},
+            "risk_reward": {"type": "NUMBER", "description": "Target distance in units of risk, 1.0–5.0. Default 2.0."},
+            "include_headlines": {"type": "BOOLEAN", "description": "Include headline keyword sentiment. Default false."},
+        },
+        "required": ["symbol"],
+    },
+    "handler": market_plan,
+}

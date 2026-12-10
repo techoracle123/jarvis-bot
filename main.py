@@ -619,6 +619,10 @@ class JarvisLive:
         self._quiet_until          = 0.0
         self._quiet_turn           = False
         self._listen_only          = False
+        # Asleep: listening and transcribing, answering nothing. Distinct from
+        # the wake-word sleep (which is `_awake`) so it works with the wake word
+        # turned off, which is how the user actually runs it.
+        self._sleeping             = False
         try:
             with open(API_CONFIG_PATH, encoding="utf-8") as _cfg_file:
                 self._teaching_mode = bool(json.load(_cfg_file).get("teaching_mode", False))
@@ -676,7 +680,7 @@ class JarvisLive:
         # switches and the spoken diagnostics can never disagree about state.
         self._mode_state           = {
             "teaching": bool(self._teaching_mode), "listen_only": False,
-            "trading": False, "sensitivity": _barge_mode,
+            "sleeping": False, "trading": False, "sensitivity": _barge_mode,
             "last_verdict": "", "last_command": "", "barge": {},
         }
         # `stream.write()` returns when the buffer accepts the audio, not when the
@@ -1596,6 +1600,7 @@ class JarvisLive:
             said = [
                 f"Teaching mode is {'on' if s.get('teaching') else 'off'}",
                 f"quiet listening is {'on' if s.get('listen_only') else 'off'}",
+                f"I am {'asleep' if s.get('sleeping') else 'awake'}",
                 f"trading mode is {'on' if s.get('trading') else 'off'}",
                 f"interrupt sensitivity is {s.get('sensitivity') or 'balanced'}",
             ]
@@ -1604,6 +1609,26 @@ class JarvisLive:
             if s.get("last_command"):
                 said.append(f"the last voice command was {s['last_command']}")
             self.speak("Diagnostics. " + "; ".join(said) + ".")
+            return
+
+        if command.action == "sleep":
+            # Asleep means: keep listening, answer nothing. It is quiet
+            # listening with a different name and a different light, not a
+            # microphone mute — muting would make "wake up" impossible.
+            self._sleeping = True
+            self._listen_only = True
+            self._quiet_turn = True
+            self._silence_playback()
+            self.ui.set_state("SLEEPING")
+            self.ui.write_log("SYS: Asleep — still listening. Say ‘wake up’ to resume replies.")
+            return
+
+        if command.action == "wake_up":
+            self._sleeping = False
+            self._listen_only = False
+            self._quiet_turn = False
+            self.ui.set_state("LISTENING")
+            self.ui.write_log("SYS: Awake — normal replies resumed.")
             return
 
         if command.action == "mute_mic":
@@ -1712,6 +1737,7 @@ class JarvisLive:
         try:
             self._mode_state["teaching"] = bool(self._teaching_mode)
             self._mode_state["listen_only"] = bool(self._listen_only)
+            self._mode_state["sleeping"] = bool(self._sleeping)
             self._mode_state["trading"] = bool(self._trading_mode)
             self._mode_state["barge"] = dict(self._barge_diag)
             self.ui.set_mode_state(self._mode_state)
