@@ -431,6 +431,13 @@ def test_schema():
     both = schema.budget(decls, max_tools=len(decls), max_chars=200)
     check("with both limits the smaller result wins",
           len(both) == len(only_chars), f"{len(both)} vs {len(only_chars)}")
+    # A size limit below the smallest declaration used to return nothing, and
+    # engine_pipeline reads an empty list as "no tools at all": the whole
+    # registry vanished with no message. Zero tools is worse than one tool
+    # slightly over the limit, so the cheapest declaration is always kept.
+    tight = schema.budget(decls, max_chars=1)
+    check("a size limit too small for any tool still keeps one",
+          len(tight) == 1, str(len(tight)))
     check("prompt mode lists the tools",
           "open_app(" in schema.to_prompt(decls))
     check("an invented tool name is not a call",

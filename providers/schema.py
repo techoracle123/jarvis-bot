@@ -348,6 +348,16 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
             continue
         kept.append((i, candidate))
         used += cost
+
+    if max_chars and not kept and decls:
+        # A size limit below the smallest single declaration would otherwise
+        # return NOTHING, and `engine_pipeline` treats an empty declaration list
+        # as "this engine has no tools" — the model silently loses the whole
+        # registry and reports nothing. Zero tools is a worse answer than one
+        # tool slightly over the stated limit, so keep the cheapest one and let
+        # the panel show the number the user actually got.
+        cheapest = min(compacted, key=lambda d: payload_size([d]))
+        kept = [(next(i for i, d in enumerate(decls) if d is cheapest), cheapest)]
     # The character budget fills the list; the tool count trims it. Both limits
     # are "at most", so both must be able to bite — and the count must not be
     # swallowed by the characters. `max_tool_chars` was set to 12000 against
