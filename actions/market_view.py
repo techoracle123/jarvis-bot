@@ -1,11 +1,12 @@
 """TradingView technical screen for a currency pair — the alternative feed.
 
-Own module because the action loader reads one module-level ``TOOL`` per file.
+Own module so it can carry its own name, description and parameters; the action
+loader picks up every ``TOOL``/``TOOL_<NAME>`` declaration a module defines.
 """
 from __future__ import annotations
 
 from core import outcome
-from trading.feed import MarketFeed, format_analysis
+from trading.feed import FeedError, MarketFeed, format_analysis
 
 
 def market_view(parameters: dict, player=None, **_context) -> str:
@@ -14,11 +15,21 @@ def market_view(parameters: dict, player=None, **_context) -> str:
     symbol = "".join(str(params.get("symbol") or "").upper().split()).replace("/", "")
     if not symbol:
         return outcome.ask("market_view", "which currency pair to screen")
-    analysis = MarketFeed("tradingview").analysis(
-        symbol,
-        screener=str(params.get("screener") or ""),
-        exchange=str(params.get("exchange") or ""),
-    )
+    try:
+        analysis = MarketFeed("tradingview").analysis(
+            symbol,
+            screener=str(params.get("screener") or ""),
+            exchange=str(params.get("exchange") or ""),
+        )
+    except (FeedError, ValueError) as exc:
+        # An uncovered symbol is an answer, not a crash: the caller reads
+        # outcome.failed, and the model then says which pairs are covered
+        # instead of surfacing a traceback string.
+        return outcome.failed("market_view", str(exc), symbol=symbol)
+    except Exception as exc:
+        return outcome.failed("market_view",
+                              f"TradingView could not be read ({type(exc).__name__})",
+                              symbol=symbol)
     text = format_analysis(analysis)
     if player and not analysis.get("error"):
         try:
