@@ -672,6 +672,13 @@ class JarvisLive:
         except Exception:
             _barge_mode = "fast"
         self._echo                 = EchoGuard(sensitivity=_barge_mode)
+        # What the STATUS panel shows. One dict, so the panel, the header
+        # switches and the spoken diagnostics can never disagree about state.
+        self._mode_state           = {
+            "teaching": bool(self._teaching_mode), "listen_only": False,
+            "trading": False, "sensitivity": _barge_mode,
+            "last_verdict": "", "last_command": "", "barge": {},
+        }
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -694,6 +701,7 @@ class JarvisLive:
         self.ui.on_trading_toggle = self._on_trading_toggle
         self.ui.on_teaching_toggle = self._on_teaching_toggle
         self.ui.set_teaching_mode(self._teaching_mode)
+        self._publish_mode_state()
         self.ui.on_mute_change    = self._on_mute_change
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
@@ -1545,6 +1553,7 @@ class JarvisLive:
             if ok:
                 self._trading_mode = True
         self.ui.write_log(f"SYS: {message}")
+        self._publish_mode_state()
 
     def _on_teaching_toggle(self) -> None:
         loop = self._loop
@@ -1568,7 +1577,35 @@ class JarvisLive:
             self.ui.write_log("SYS: Could not update the active teaching instructions; try again.")
 
     def _handle_voice_command(self, command) -> None:
-        """Apply a recognized, explicit local voice control."""
+        """Record and apply a recognized, explicit local voice control.
+
+        The recording matters: when a mode "is not behaving", the first thing
+        to establish is whether the command was recognised at all. The STATUS
+        panel's tooltip shows the last one.
+        """
+        try:
+            self._mode_state["last_command"] = str(getattr(command, "action", "") or "")
+        except Exception:
+            pass
+        self._apply_voice_command(command)
+        self._publish_mode_state()
+
+    def _apply_voice_command(self, command) -> None:
+        if command.action == "diagnostics":
+            s = self._mode_state
+            said = [
+                f"Teaching mode is {'on' if s.get('teaching') else 'off'}",
+                f"quiet listening is {'on' if s.get('listen_only') else 'off'}",
+                f"trading mode is {'on' if s.get('trading') else 'off'}",
+                f"interrupt sensitivity is {s.get('sensitivity') or 'balanced'}",
+            ]
+            if s.get("last_verdict"):
+                said.append(f"the last classroom verdict was {s['last_verdict']}")
+            if s.get("last_command"):
+                said.append(f"the last voice command was {s['last_command']}")
+            self.speak("Diagnostics. " + "; ".join(said) + ".")
+            return
+
         if command.action == "mute_mic":
             # A privacy command should itself be silent: do not leave queued
             # audio playing after the listener has asked Adesuwa to stop.
@@ -1669,6 +1706,17 @@ class JarvisLive:
                 note = "I will stay quiet for this response."
             self._silence_playback()
             self.ui.write_log(f"SYS: {note}")
+
+    def _publish_mode_state(self) -> None:
+        """Push the live mode state to the STATUS panel and header switches."""
+        try:
+            self._mode_state["teaching"] = bool(self._teaching_mode)
+            self._mode_state["listen_only"] = bool(self._listen_only)
+            self._mode_state["trading"] = bool(self._trading_mode)
+            self._mode_state["barge"] = dict(self._barge_diag)
+            self.ui.set_mode_state(self._mode_state)
+        except Exception:
+            pass
 
     def get_barge_diag(self) -> dict:
         """The last interruption decision, for the audio panel's diagnostics.
@@ -2418,6 +2466,10 @@ class JarvisLive:
                                         # and dropped.
                                         self._teaching_addressed = is_addressed_to_assistant(
                                             txt, self._asst_name)
+                                        self._mode_state["last_verdict"] = (
+                                            "addressed to Adesuwa"
+                                            if self._teaching_addressed
+                                            else "classroom speech — not addressed")
                                 if not self._voice_control_handled:
                                     command = parse_voice_command(" ".join(in_buf))
                                     if command is not None:

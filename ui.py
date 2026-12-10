@@ -331,6 +331,10 @@ class JarvisUI:
         """Register the callable that reports interruption diagnostics."""
         self._win.set_barge_probe(fn)
 
+    def set_mode_state(self, state: dict) -> None:
+        """Thread-safe: publish the assistant's live mode state to the panel."""
+        self._win._mode_sig.emit(dict(state or {}))
+
     def barge_diagnostics(self) -> dict:
         return self._win.barge_diagnostics()
 

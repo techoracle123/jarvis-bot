@@ -62,6 +62,12 @@ class VoiceCommandTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(parse_voice_command(phrase).action, "resume_output")
 
+    def test_diagnostics_phrases_report_the_mode_state(self):
+        for phrase in ("what mode are you in", "mode status", "diagnostics",
+                       "system check", "report your modes"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "diagnostics")
+
     def test_normal_conversation_is_not_treated_as_a_control(self):
         self.assertIsNone(parse_voice_command("Can you explain how microphone mute works?"))
         self.assertIsNone(parse_voice_command("Tell me why people keep quiet."))

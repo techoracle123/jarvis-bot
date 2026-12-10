@@ -89,4 +89,12 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if re.match(r"^(?:be quiet|keep quiet|stop talking|stop speaking|stop your voice)\b", value):
         return VoiceCommand("quiet_output", _duration(value, 0))
 
+    if re.match(
+        r"^(?:what mode are you in|which mode are you in|what mode is this|mode status|"
+        r"report modes|report your modes|diagnostics|system check|system status|"
+        r"what state are you in|status report)\b",
+        value,
+    ):
+        return VoiceCommand("diagnostics")
+
     return None

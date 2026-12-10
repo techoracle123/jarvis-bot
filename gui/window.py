@@ -110,6 +110,7 @@ class MainWindow(QMainWindow):
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _market_chart_sig = pyqtSignal(str, str, str)  # title, SVG, report
     _trading_mode_sig = pyqtSignal(bool)   # trading-mode entrance / exit
+    _mode_sig       = pyqtSignal(dict)      # live mode state, for the STATUS panel
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
@@ -466,6 +467,7 @@ class MainWindow(QMainWindow):
         self._content_sig.connect(self._show_content)
         self._market_chart_sig.connect(self._show_market_chart)
         self._trading_mode_sig.connect(self._set_trading_mode)
+        self._mode_sig.connect(self._apply_mode_state)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -1286,7 +1288,7 @@ class MainWindow(QMainWindow):
         self._listen_only_active = bool(enabled)
         if hasattr(self, "_listen_mode_btn"):
             self._listen_mode_btn.setChecked(self._listen_only_active)
-            self._listen_mode_btn.setText("RESUME VOICE" if enabled else "QUIET LISTEN")
+            self._listen_mode_btn.setText("RESUME" if enabled else "LISTEN")
             self._listen_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
             self._listen_mode_btn.adjustSize()
             self._listen_mode_btn.setToolTip(
@@ -1445,8 +1447,8 @@ class MainWindow(QMainWindow):
         w.setFixedHeight(58)
         self._header = w
         lay = QHBoxLayout(w)
-        lay.setContentsMargins(14, 6, 14, 8)
-        lay.setSpacing(10)
+        lay.setContentsMargins(10, 6, 10, 8)
+        lay.setSpacing(6)
         lay.addWidget(ArcLogo())
 
         name_col = QVBoxLayout()
@@ -1457,7 +1459,7 @@ class MainWindow(QMainWindow):
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._title_lbl.setToolTip(self._subtitle(display))
         name_col.addWidget(self._title_lbl)
-        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL AI SYSTEM")
+        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  AI SYSTEM")
         self._sub_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=2.2))
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
         name_col.addWidget(self._sub_lbl)
@@ -1467,7 +1469,7 @@ class MainWindow(QMainWindow):
         self._float_face_btn.clicked.connect(self._toggle_floating_face)
         lay.addWidget(self._float_face_btn)
 
-        self._listen_mode_btn = self._header_button("QUIET LISTEN", "off", "Toggle silent listening; click again to resume spoken replies")
+        self._listen_mode_btn = self._header_button("LISTEN", "off", "Quiet listening: Adesuwa keeps listening and transcribing, but says nothing. Click again to resume replies.")
         self._listen_mode_btn.setCheckable(True)
         self._listen_mode_btn.clicked.connect(self._request_listen_only_toggle)
         lay.addWidget(self._listen_mode_btn)
@@ -1477,7 +1479,7 @@ class MainWindow(QMainWindow):
         self._teaching_mode_btn.clicked.connect(self._request_teaching_toggle)
         lay.addWidget(self._teaching_mode_btn)
 
-        self._trading_mode_btn = self._header_button("TRADING", "off", "Read-only market monitor — no orders, no execution")
+        self._trading_mode_btn = self._header_button("TRADE", "off", "Trading mode: read-only market monitor — no orders, no execution")
         self._trading_mode_btn.setCheckable(True)
         self._trading_mode_btn.clicked.connect(self._request_trading_toggle)
         lay.addWidget(self._trading_mode_btn)
@@ -1485,7 +1487,10 @@ class MainWindow(QMainWindow):
         lay.addStretch()
 
         self._state_chip = StateChip()
-        self._state_chip.setFixedSize(220, 34)
+        # Narrow enough that four mode switches plus the name and the clock
+        # still fit at the 820px minimum window width; a chip that pushes the
+        # buttons off the edge reads as "the modes do nothing".
+        self._state_chip.setFixedSize(150, 34)
         lay.addWidget(self._state_chip)
         lay.addStretch()
 
@@ -1616,8 +1621,12 @@ class MainWindow(QMainWindow):
         self._row_os = DataRow("PLATFORM", os_name)
         self._row_engine = DataRow("ENGINE", "--", "PRI")
         self._row_voice = DataRow("VOICE", "--")
+        # The modes, in one always-visible line. When a mode "is not behaving"
+        # the first question is what state the app thinks it is in, and this
+        # answers it without opening anything.
+        self._row_mode = DataRow("MODE", "NORMAL", "--")
         for row in (self._row_uptime, self._row_temp, self._row_proc, self._row_net, self._row_os,
-                    self._row_engine, self._row_voice):
+                    self._row_engine, self._row_voice, self._row_mode):
             stp.body.addWidget(row)
         lay.addWidget(stp)
 
@@ -2265,6 +2274,56 @@ class MainWindow(QMainWindow):
             self._log.append_log(f"SYS: Background music playback failed — {message[:180]}.")
         except Exception:
             pass
+
+    def _apply_mode_state(self, state: dict) -> None:
+        """Show the assistant's actual mode state in the STATUS panel."""
+        self._mode_state = dict(state or {})
+        teaching = bool(self._mode_state.get("teaching"))
+        listen_only = bool(self._mode_state.get("listen_only"))
+        trading = bool(self._mode_state.get("trading"))
+        active = []
+        if teaching:
+            active.append("TEACH")
+        if listen_only:
+            active.append("QUIET")
+        if trading:
+            active.append("TRADE")
+        label = " · ".join(active) if active else "NORMAL"
+        if hasattr(self, "_row_mode"):
+            self._row_mode.set_value(label, "AMB" if active else "--")
+            self._row_mode.setToolTip(self._mode_tooltip())
+        # Keep the header switches honest about the same state.
+        if hasattr(self, "_teaching_mode_btn"):
+            self._teaching_mode_btn.setChecked(teaching)
+            self._teaching_mode_btn.setStyleSheet(btn_css("on" if teaching else "off", "center"))
+        if hasattr(self, "_listen_mode_btn"):
+            self._listen_mode_btn.setChecked(listen_only)
+            self._listen_mode_btn.setText("RESUME" if listen_only else "LISTEN")
+            self._listen_mode_btn.setStyleSheet(btn_css("on" if listen_only else "off", "center"))
+            self._listen_mode_btn.adjustSize()
+        if hasattr(self, "_trading_mode_btn"):
+            self._trading_mode_btn.setChecked(trading)
+            self._trading_mode_btn.setStyleSheet(btn_css("on" if trading else "off", "center"))
+            self._trading_mode_btn.adjustSize()
+
+    def _mode_tooltip(self) -> str:
+        s = self._mode_state or {}
+        lines = [
+            f"Teaching mode: {'ON' if s.get('teaching') else 'off'}",
+            f"Quiet listening: {'ON' if s.get('listen_only') else 'off'}",
+            f"Trading mode: {'ON' if s.get('trading') else 'off'}",
+            f"Interrupt sensitivity: {s.get('sensitivity') or '--'}",
+            f"Last classroom verdict: {s.get('last_verdict') or 'none yet'}",
+            f"Last voice command: {s.get('last_command') or 'none yet'}",
+        ]
+        barge = s.get("barge") or {}
+        if barge:
+            lines.append(
+                f"Last interrupt check — mic {barge.get('level', 0)}, "
+                f"echo {barge.get('echo_level', 0)}, "
+                f"{barge.get('blocks', 0)}/{barge.get('required', 0)} blocks, "
+                f"verdict {barge.get('reason', '--')}")
+        return "\n".join(lines)
 
     def set_barge_probe(self, fn) -> None:
         self._barge_probe = fn
