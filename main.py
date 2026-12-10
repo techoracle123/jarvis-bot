@@ -66,7 +66,8 @@ from core import inputlock, outcome
 from core.identity import normalize_assistant_name
 from core.emotion import infer_emotion
 from core.barge import BargeInGate
-from core.teaching import is_addressed_to_assistant, teaching_reply_guidance
+from core.teaching import is_addressed_to_assistant
+from core import mode_state
 from core.voice_commands import VoiceCommand, parse_voice_command
 from core.action_loader import strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
@@ -114,6 +115,14 @@ PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
 # It is reassigned on every connect, so a model that runs out of quota is
 # stepped over and the assistant keeps talking instead of failing to start.
 LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
+# The mode actions whose transition is owned by core.mode_state. Keeping this
+# list next to the import means a new mode action cannot be added to the state
+# machine without also being routed here.
+_MODE_ACTIONS = frozenset({
+    mode_state.TEACHING_ON, mode_state.TEACHING_OFF,
+    mode_state.LISTEN_ONLY_ON, mode_state.RESUME_OUTPUT,
+    mode_state.SLEEP, mode_state.WAKE_UP,
+})
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
@@ -1580,6 +1589,65 @@ class JarvisLive:
         except asyncio.QueueFull:
             self.ui.write_log("SYS: Could not update the active teaching instructions; try again.")
 
+    def _apply_mode_action(self, command) -> None:
+        """Flip a mode flag and do the UI/audio work that goes with it.
+
+        The transition itself lives in `core.mode_state`, so the rules (sleep
+        keeps listening; teaching mode is a filter, not a personality) are testable
+        without a display. This method only performs the side effects.
+        """
+        action = str(getattr(command, "action", "") or "")
+        flags = self._mode_flags()
+        transition = mode_state.apply(flags, action, assistant_name=self._asst_name)
+        # `apply` works on a plain dict; write the result back onto the session.
+        self._teaching_mode = flags["teaching"]
+        self._listen_only = flags["listen_only"]
+        self._sleeping = flags["sleeping"]
+
+        # Teaching mode is the one flag that survives a restart.
+        if action in (mode_state.TEACHING_ON, mode_state.TEACHING_OFF):
+            try:
+                from memory.config_manager import update_config
+                update_config(teaching_mode=bool(self._teaching_mode))
+            except Exception as exc:
+                print(f"[Teaching] Could not save mode preference: {exc}")
+
+        if transition.silence:
+            self._silence_playback()
+        if transition.quiet_turn:
+            self._quiet_turn = True
+        if action in (mode_state.TEACHING_ON, mode_state.TEACHING_OFF) and self._engine is not None:
+            # Live mode accepts an incomplete text part as context for the next
+            # spoken turn. The local pipeline completes it immediately, so quiet
+            # just that internal control response while preserving the next answer.
+            self._quiet_turn = True
+        if action == mode_state.RESUME_OUTPUT:
+            # Resuming also clears a timed quiet, which is a different knob.
+            self._quiet_until = 0.0
+            self._quiet_turn = False
+
+        if action == mode_state.TEACHING_ON or action == mode_state.TEACHING_OFF:
+            self.ui.set_teaching_mode(bool(self._teaching_mode))
+        elif action == mode_state.LISTEN_ONLY_ON:
+            self.ui.set_listen_only_mode(True)
+        elif action == mode_state.RESUME_OUTPUT:
+            self.ui.set_listen_only_mode(False)
+        elif action == mode_state.SLEEP:
+            self.ui.set_state("SLEEPING")
+        elif action == mode_state.WAKE_UP:
+            self.ui.set_state("LISTENING")
+
+        if transition.control_text:
+            self._queue_session_control(transition.control_text)
+        if transition.note:
+            self.ui.write_log(f"SYS: {transition.note}")
+
+    def _mode_flags(self) -> dict:
+        """The three pure mode flags, in the shape `core.mode_state` expects."""
+        return {"teaching": bool(self._teaching_mode),
+                "listen_only": bool(self._listen_only),
+                "sleeping": bool(self._sleeping)}
+
     def _handle_voice_command(self, command) -> None:
         """Record and apply a recognized, explicit local voice control.
 
@@ -1597,10 +1665,7 @@ class JarvisLive:
     def _apply_voice_command(self, command) -> None:
         if command.action == "diagnostics":
             s = self._mode_state
-            said = [
-                f"Teaching mode is {'on' if s.get('teaching') else 'off'}",
-                f"quiet listening is {'on' if s.get('listen_only') else 'off'}",
-                f"I am {'asleep' if s.get('sleeping') else 'awake'}",
+            said = mode_state.describe(s) + [
                 f"trading mode is {'on' if s.get('trading') else 'off'}",
                 f"interrupt sensitivity is {s.get('sensitivity') or 'balanced'}",
             ]
@@ -1611,24 +1676,8 @@ class JarvisLive:
             self.speak("Diagnostics. " + "; ".join(said) + ".")
             return
 
-        if command.action == "sleep":
-            # Asleep means: keep listening, answer nothing. It is quiet
-            # listening with a different name and a different light, not a
-            # microphone mute — muting would make "wake up" impossible.
-            self._sleeping = True
-            self._listen_only = True
-            self._quiet_turn = True
-            self._silence_playback()
-            self.ui.set_state("SLEEPING")
-            self.ui.write_log("SYS: Asleep — still listening. Say ‘wake up’ to resume replies.")
-            return
-
-        if command.action == "wake_up":
-            self._sleeping = False
-            self._listen_only = False
-            self._quiet_turn = False
-            self.ui.set_state("LISTENING")
-            self.ui.write_log("SYS: Awake — normal replies resumed.")
+        if command.action in _MODE_ACTIONS:
+            self._apply_mode_action(command)
             return
 
         if command.action == "mute_mic":
@@ -1663,63 +1712,6 @@ class JarvisLive:
             if task is not None:
                 task.cancel()
             self.ui.set_muted(False, "Voice command.", source="voice")
-            return
-
-        if command.action == "listen_only_on":
-            self._listen_only = True
-            self._quiet_turn = True
-            self._silence_playback()
-            self.ui.set_listen_only_mode(True)
-            self.ui.write_log(
-                "SYS: Listen-only mode active. Speech is still processed by the configured "
-                "assistant provider so it can recognize the resume phrase; spoken replies "
-                "and tool actions are suppressed. Say ‘Adesuwa, what's up’ or ‘you can talk now’ to resume."
-            )
-            return
-
-        if command.action == "resume_output":
-            self._quiet_until = 0.0
-            self._quiet_turn = False
-            was_listening_only = self._listen_only
-            self._listen_only = False
-            self.ui.set_listen_only_mode(False)
-            self.ui.write_log("SYS: Listen-only mode ended; normal replies resumed." if was_listening_only
-                              else "SYS: Audio replies resumed.")
-            return
-
-        if command.action in {"teaching_mode_on", "teaching_mode_off"}:
-            self._teaching_mode = command.action == "teaching_mode_on"
-            try:
-                from memory.config_manager import update_config
-                update_config(teaching_mode=self._teaching_mode)
-            except Exception as exc:
-                print(f"[Teaching] Could not save mode preference: {exc}")
-            self.ui.set_teaching_mode(self._teaching_mode)
-            if self._teaching_mode:
-                instruction = (
-                    "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now ON. "
-                    "The user is teaching a class. They will talk to the students, not to you: "
-                    "lecture, rhetorical questions, instructions to the room. NONE of that is a "
-                    "request for you and you must not answer it. Only when they address you by "
-                    "name (Adesuwa) or explicitly ask for your view should you respond. "
-                    "When you do answer: " + teaching_reply_guidance() +
-                    " Do not acknowledge this control message."
-                )
-                self.ui.write_log(
-                    "SYS: Teaching mode is on. Adesuwa stays quiet unless you address her "
-                    "by name or ask for her view.")
-            else:
-                instruction = (
-                    "[APPLICATION MODE UPDATE — NOT A QUESTION] Teaching mode is now OFF. "
-                    "Return to the normal personal-assistant style. Do not acknowledge this control message."
-                )
-                self.ui.write_log("SYS: Teaching mode is off.")
-            # Live mode accepts an incomplete text part as context for the next
-            # spoken turn. The local pipeline completes it immediately, so quiet
-            # just that internal control response while preserving the next answer.
-            if self._engine is not None:
-                self._quiet_turn = True
-            self._queue_session_control(instruction)
             return
 
         if command.action == "quiet_output":

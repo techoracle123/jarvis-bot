@@ -71,20 +71,22 @@ def test_teaching_toggle_routes_through_the_same_state_path_as_a_voice_command()
 
 
 def test_teaching_on_actually_sets_the_mode_flag():
+    """The flags are written back from the transition, not merely computed."""
     tree = _tree("main.py")
-    fn = _functions(tree)["_apply_voice_command"]
+    fn = _functions(tree)["_apply_mode_action"]
     assigns = []
     for node in ast.walk(fn):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Attribute):
                     assigns.append(target.attr)
-    assert "_teaching_mode" in assigns, "teaching mode never writes its own flag"
+    for flag in ("_teaching_mode", "_listen_only", "_sleeping"):
+        assert flag in assigns, f"{flag} is never written back from the transition"
 
 
 def test_sleep_and_wake_write_their_flag():
     tree = _tree("main.py")
-    fn = _functions(tree)["_apply_voice_command"]
+    fn = _functions(tree)["_apply_mode_action"]
     assigns = []
     for node in ast.walk(fn):
         if isinstance(node, ast.Assign):
