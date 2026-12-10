@@ -50,7 +50,13 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
     if re.match(r"^(?:unmute (?:the )?(?:mic|microphone)|resume listening|start listening again|listen again)\b", value):
         return VoiceCommand("unmute_mic")
 
-    if re.match(r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet|what's up|what is up)\b", value):
+    if re.match(
+        r"^(?:resume speaking|start speaking again|you can (?:talk|speak) now|stop being quiet|what's up|what is up|"
+        r"resume voice|resume replies|resume answering|you can reply now|you can speak now|talk to me|speak to me|"
+        r"stop listen only|stop quiet listening|exit listen only|leave listen only|end listen only|"
+        r"normal mode|back to normal)\b",
+        value,
+    ):
         return VoiceCommand("resume_output")
 
     if re.match(r"^(?:turn off teaching mode|stop teaching mode|teaching mode off|exit teaching mode|normal assistant mode)\b", value):
@@ -60,10 +66,14 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
         return VoiceCommand("teaching_mode_on")
 
     if re.match(
-        r"^(?:stay in listening mode|listen only|listen quietly|quietly listen|"
+        r"^(?:stay in listening mode|listen only|listen-only|listen quietly|quietly listen|"
+        r"listen mode(?: on)?|listen only mode|listen-only mode|go listen only|enter listen(?: only|-only)? mode|"
+        r"quiet listen|quiet listening|silent listening|just listen|only listen|listen to me|"
         r"listen without (?:talking|speaking|saying anything)|listen (?:but|and) (?:don't|do not) (?:talk|speak|say anything)|"
         r"listen and stay quiet|stay quiet and listen|stay silent while i (?:talk|speak)|"
         r"keep listening but stay quiet|don't respond until i say|do not respond until i say|"
+        r"don't reply to me|don't answer me|no replies|stop replying|hold your replies|"
+        r"don't speak until i say|do not speak until i say|"
         r"hear me but don't (?:answer|reply)|just listen(?: quietly)?(?: to me)?)\b",
         value,
     ):

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QPainter
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter
 from PyQt6.QtWidgets import QApplication, QToolButton, QWidget
 
 from gui.theme import C, _read_full_config
@@ -52,7 +52,7 @@ class FloatingFaceWindow(QWidget):
             button.setStyleSheet(
                 f"QToolButton {{ color: {C.WHITE}; background: rgba(0,8,14,175); "
                 f"border: 1px solid rgba(0,212,255,110); border-radius: 8px; "
-                f"padding: 3px 5px; font-size: 9px; font-weight: bold; }}"
+                f"padding: 4px 7px; font-size: 11px; font-weight: bold; }}"
                 f"QToolButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; "
                 f"background: rgba(0,18,28,220); }}"
             )
@@ -142,9 +142,12 @@ class FloatingFaceWindow(QWidget):
         status = "MIC OFF" if self._muted else self._state
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(state_color)
-        p.drawEllipse(self.width() / 2 - 42, self.height() - 16, 6, 6)
+        # PyQt6's four-argument drawEllipse takes ints; a float raises
+        # TypeError and takes the whole floating window down with it.
+        p.drawEllipse(int(self.width() / 2 - 42), int(self.height() - 16), 6, 6)
         p.setPen(state_color)
-        p.drawText(int(self.width() / 2 - 30), self.height() - 10, status[:18])
+        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        p.drawText(int(self.width() / 2 - 30), int(self.height() - 10), status[:18])
         p.end()
 
     def enterEvent(self, event):

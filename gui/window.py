@@ -1261,6 +1261,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_float_face_btn"):
             self._float_face_btn.setText("FACE ON" if visible else "FACE")
             self._float_face_btn.setStyleSheet(btn_css("on" if visible else "choice", "center"))
+            self._float_face_btn.adjustSize()
 
     def _request_listen_only_toggle(self, _checked: bool = False):
         callback = self.on_listen_only_toggle
@@ -1275,6 +1276,7 @@ class MainWindow(QMainWindow):
             self._listen_mode_btn.setChecked(self._listen_only_active)
             self._listen_mode_btn.setText("RESUME VOICE" if enabled else "QUIET LISTEN")
             self._listen_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
+            self._listen_mode_btn.adjustSize()
             self._listen_mode_btn.setToolTip(
                 "Silent listening is active; click to resume replies." if enabled
                 else "Toggle silent listening; click again to resume spoken replies."
@@ -1293,6 +1295,7 @@ class MainWindow(QMainWindow):
             self._teaching_mode_btn.setChecked(self._teaching_mode_active)
             self._teaching_mode_btn.setText("TEACH: ON" if enabled else "TEACH MODE")
             self._teaching_mode_btn.setStyleSheet(btn_css("on" if enabled else "off", "center"))
+            self._teaching_mode_btn.adjustSize()
 
     def _toggle_always_on_top(self):
         self._always_on_top = not self._always_on_top
@@ -1395,6 +1398,22 @@ class MainWindow(QMainWindow):
             self._row_proc.set_value("--")
         self._update_connectors()
 
+    def _header_button(self, text: str, kind: str, tooltip: str) -> QPushButton:
+        """A header control that sizes to its words.
+
+        Fixed pixel sizes clipped "QUIET LISTEN" and made "RESUME VOICE"
+        unreadable; a Minimum size policy lets the button grow with its label
+        while the header layout keeps it from stretching.
+        """
+        btn = QPushButton(text)
+        btn.setToolTip(tooltip)
+        btn.setMinimumHeight(32)
+        btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        btn.setFont(hud_font(9, QFont.Weight.Bold))
+        btn.setStyleSheet(btn_css(kind, "center"))
+        btn.adjustSize()
+        return btn
+
     def _build_header(self) -> QWidget:
         w = HeaderBar()
         w.setFixedHeight(58)
@@ -1418,29 +1437,17 @@ class MainWindow(QMainWindow):
         name_col.addWidget(self._sub_lbl)
         lay.addLayout(name_col)
 
-        self._float_face_btn = QPushButton("FACE")
-        self._float_face_btn.setToolTip("Show Adesuwa's face as a draggable desktop companion")
-        self._float_face_btn.setFixedSize(76, 30)
-        self._float_face_btn.setFont(hud_font(8, QFont.Weight.Bold))
-        self._float_face_btn.setStyleSheet(btn_css("choice", "center"))
+        self._float_face_btn = self._header_button("FACE", "choice", "Show Adesuwa's face as a draggable desktop companion")
         self._float_face_btn.clicked.connect(self._toggle_floating_face)
         lay.addWidget(self._float_face_btn)
 
-        self._listen_mode_btn = QPushButton("QUIET LISTEN")
-        self._listen_mode_btn.setToolTip("Toggle silent listening; click again to resume spoken replies")
+        self._listen_mode_btn = self._header_button("QUIET LISTEN", "off", "Toggle silent listening; click again to resume spoken replies")
         self._listen_mode_btn.setCheckable(True)
-        self._listen_mode_btn.setFixedSize(86, 30)
-        self._listen_mode_btn.setFont(hud_font(8, QFont.Weight.Bold))
-        self._listen_mode_btn.setStyleSheet(btn_css("off", "center"))
         self._listen_mode_btn.clicked.connect(self._request_listen_only_toggle)
         lay.addWidget(self._listen_mode_btn)
 
-        self._teaching_mode_btn = QPushButton("TEACH")
-        self._teaching_mode_btn.setToolTip("Teach mode: clear classroom explanations and examples")
+        self._teaching_mode_btn = self._header_button("TEACH", "off", "Teach mode: clear classroom explanations and examples")
         self._teaching_mode_btn.setCheckable(True)
-        self._teaching_mode_btn.setFixedSize(76, 30)
-        self._teaching_mode_btn.setFont(hud_font(8, QFont.Weight.Bold))
-        self._teaching_mode_btn.setStyleSheet(btn_css("off", "center"))
         self._teaching_mode_btn.clicked.connect(self._request_teaching_toggle)
         lay.addWidget(self._teaching_mode_btn)
 

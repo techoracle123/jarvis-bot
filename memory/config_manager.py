@@ -348,6 +348,17 @@ def save_brief_enabled(enabled: bool) -> None:
     _write_config(data)
 
 
+def get_news_enabled() -> bool:
+    """News is opt-in. A fresh install never volunteers news at startup; the
+    user must ask for it or turn it on explicitly."""
+    return bool(load_api_keys().get("news_enabled", False))
+
+
+@_locked
+def save_news_enabled(enabled: bool) -> None:
+    _save_flag("news_enabled", bool(enabled))
+
+
 # ── Audio devices ────────────────────────────────────────────────────────────
 # Stored as device NAMES, not sounddevice indices. Indices shift every time a
 # USB device is plugged in or removed, so a saved index silently starts pointing

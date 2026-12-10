@@ -46,6 +46,22 @@ class VoiceCommandTests(unittest.TestCase):
         self.assertEqual(parse_voice_command("Adesuwa, what's up").action, "resume_output")
         self.assertEqual(parse_voice_command("you can talk now").action, "resume_output")
 
+    def test_more_natural_listen_only_phrases(self):
+        for phrase in ("listen mode", "listen mode only", "listen only mode", "listen-only mode",
+                       "go listen only", "enter listen only mode", "quiet listen", "quiet listening",
+                       "silent listening", "only listen", "listen to me", "don't reply to me",
+                       "don't answer me", "no replies", "stop replying", "don't speak until I say",
+                       "stay quiet and listen"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "listen_only_on")
+
+    def test_more_natural_resume_phrases(self):
+        for phrase in ("resume voice", "resume replies", "you can reply now", "you can speak now",
+                       "talk to me", "speak to me", "stop listen only", "exit listen only",
+                       "leave listen only", "normal mode", "back to normal"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_voice_command(phrase).action, "resume_output")
+
     def test_normal_conversation_is_not_treated_as_a_control(self):
         self.assertIsNone(parse_voice_command("Can you explain how microphone mute works?"))
         self.assertIsNone(parse_voice_command("Tell me why people keep quiet."))

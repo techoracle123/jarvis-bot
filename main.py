@@ -2612,7 +2612,11 @@ class JarvisLive:
         # news and its topic, and anything the user added to it. No options is
         # the briefing as it always was.
         options   = options or {}
-        want_news = options.get("news", True) is not False
+        # News is opt-in. The routine's own option only counts when the user has
+        # explicitly enabled news in settings; a fresh install gets a greeting
+        # and nothing else.
+        from memory.config_manager import get_news_enabled
+        want_news = bool(get_news_enabled()) and options.get("news", False) is not False
         topic     = str(options.get("news_topic") or "").strip() or "top world news today"
         extra     = str(options.get("extra") or "").strip()
 

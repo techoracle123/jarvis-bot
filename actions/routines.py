@@ -90,6 +90,14 @@ def routines(parameters: dict, player=None) -> str:
                 options["focuses"] = [str(f) for f in a["focuses"] if str(f).strip()]
             if options:
                 fields["options"] = options
+                if "news" in options:
+                    # Keep the global opt-in flag in step with the routine, so
+                    # "news on" actually delivers news and "news off" stops it.
+                    try:
+                        from memory.config_manager import save_news_enabled
+                        save_news_enabled(bool(options["news"]))
+                    except Exception as e:
+                        print(f"[Routines] news opt-in not updated: {e}")
             if not fields:
                 return outcome.failed("routines", "update needs something to change")
             r = eng.update(rid, **fields)

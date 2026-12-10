@@ -131,7 +131,7 @@ def btn_css(kind: str = "dim", align: str = "left") -> str:
             QPushButton:hover {{ color: {C.WHITE}; border-color: {C.BORDER_B}; }}"""
     # "dim" and "off"
     return f"""
-        QPushButton {{ background: {C.PANEL}; color: {C.TEXT_MED if kind == 'dim' else C.TEXT_DIM};
+        QPushButton {{ background: {C.PANEL}; color: {C.TEXT_MED};
             border: 1px solid {C.BORDER}; border-left: 3px solid {C.BORDER_A}; {base} }}
         QPushButton:hover {{ color: {C.PRI}; border-color: {C.BORDER_B};
             border-left: 3px solid {C.PRI_DIM}; }}
