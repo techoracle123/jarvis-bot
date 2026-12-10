@@ -81,8 +81,12 @@ def _format_report(plan: dict, market: dict, headlines=None) -> str:
         f"Data: {market.get('display_name') or market.get('symbol')} · {market.get('timeframe')} · "
         f"{len(market.get('candles') or [])} completed candles · "
         f"{_utc((market.get('candles') or [{}])[-1].get('epoch')) if market.get('candles') else 'unknown'} · "
-        f"{market.get('source', 'public feed')}"
+        # The plan's source, not the raw payload's: it is the one that says which
+        # feed actually served the candles.
+        f"{plan.get('source') or market.get('source') or 'public feed'}"
     )
+    if plan.get("source_note"):
+        lines.append(plan["source_note"] + ".")
     lines.append(
         "Layers: ICT structure (swings/BOS/CHoCH), SMC (order blocks, fair value gaps, liquidity, "
         "premium/discount), momentum (EMA/RSI/MACD), order-flow proxy, headline keywords. "
@@ -142,7 +146,16 @@ def market_plan(parameters: dict, player=None, **_context) -> str:
                             headlines=headlines, risk_reward=risk_reward,
                             pip_size=int((market.get("quote") or {}).get("pip_size") or 0))
     plan["timeframe"] = timeframe
-    plan["source"] = feed.source_name()
+    # Label the candles with the feed that actually produced them. TradingView
+    # has no account-free historical-candle endpoint, so asking for TradingView
+    # still yields Deriv candles — and the report has to say that rather than
+    # print "TradingView" over a Deriv series.
+    plan["source"] = feed.history_source_name()
+    if feed.preferred == "tradingview":
+        plan["source_note"] = (
+            "history came from the Deriv feed: TradingView's public endpoints expose a "
+            "technical screen, not account-free historical candles"
+        )
     # Recorded before any optional display work, so a chart failure can never
     # cost the user the record of what was called.
     record = record_plan(plan)

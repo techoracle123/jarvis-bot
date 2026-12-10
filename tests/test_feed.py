@@ -126,3 +126,24 @@ class MarketFeedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistorySourceLabellingTests(unittest.TestCase):
+    """A Deriv series must never be labelled TradingView."""
+
+    def test_history_source_is_always_named_after_the_feed_that_served_it(self):
+        market_feed = feed.MarketFeed("tradingview")
+        self.assertEqual(market_feed.source_name(), "TradingView")
+        self.assertEqual(market_feed.history_source_name(), "Deriv public feed")
+
+    def test_asking_for_tradingview_history_still_says_where_it_came_from(self):
+        market_feed = feed.MarketFeed("tradingview")
+        market_feed._deriv_feed = lambda: _FakeDeriv()
+        market = market_feed.history("EURUSD")
+        self.assertTrue(market["candles"])
+        self.assertEqual(market_feed.history_source_name(), "Deriv public feed")
+
+
+class _FakeDeriv:
+    def candles(self, symbol, timeframe, bars):
+        return {"symbol": symbol, "candles": [{"epoch": 1, "close": 1.0}]}

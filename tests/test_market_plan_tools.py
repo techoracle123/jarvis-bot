@@ -73,6 +73,14 @@ class MarketPlanToolTests(unittest.TestCase):
         self.assertIn("not advice", out)
         self.assertIn("no order is placed", out.lower())
 
+    def test_asking_for_tradingview_does_not_mislabel_deriv_candles(self):
+        """TradingView has no account-free candle endpoint; the report must say so."""
+        with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):
+            out = market_plan.market_plan({"symbol": "EURUSD", "source": "tradingview"})
+        self.assertIn("Data: Euro / US Dollar · 1h ·", out)
+        self.assertIn("Deriv public feed", out.split("Data:")[1].splitlines()[0])
+        self.assertIn("not account-free historical candles", out)
+
     def test_player_receives_content_not_just_a_return_value(self):
         player = mock.Mock()
         with mock.patch.object(market_plan.MarketFeed, "history", return_value=_market()):

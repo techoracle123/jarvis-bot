@@ -219,8 +219,17 @@ class MarketFeed:
         return "TradingView" if self.preferred == "tradingview" else "Deriv public feed"
 
     def history(self, symbol: str, timeframe: str = "1h", bars: int = 200) -> dict:
-        """Completed candles. Only Deriv provides history."""
+        """Completed candles. Only Deriv provides history.
+
+        This does NOT silently serve Deriv candles under a TradingView label.
+        `source_name()` describes the quote source; callers that label the data
+        must use `history_source_name()`, which is always Deriv.
+        """
         return self._deriv_feed().candles(symbol, timeframe, bars)
+
+    def history_source_name(self) -> str:
+        """The source the candles actually came from, for labelling a report."""
+        return "Deriv public feed"
 
     def quote(self, symbol: str) -> FeedQuote:
         clean = str(symbol or "").upper()
