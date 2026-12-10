@@ -2927,18 +2927,22 @@ def pid_at(x: int, y: int) -> int:
         return 0
 
 
-def foreground_pid() -> int:
-    if _OS != "windows":
-        return 0
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32")
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
-        return int(pid.value)
-    except Exception:
-        return 0
+# The direct user32 read, defined as a Windows-only OVERRIDE of the dispatcher
+# above. It used to be a second module-level `def foreground_pid()`, which
+# silently replaced the cross-platform one for every platform: on Linux and mac
+# it returned 0 unconditionally, so `_self_has_keyboard()` could never be true
+# and the screen agent lost its "do not type into my own window" guard.
+if _OS == "windows":
+    def foreground_pid() -> int:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32")
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+            return int(pid.value)
+        except Exception:
+            return 0
 
 
 def focused_field_value() -> Optional[str]:
