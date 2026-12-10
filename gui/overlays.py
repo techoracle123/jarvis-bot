@@ -40,7 +40,7 @@ from gui.theme import (
     qcol,
 )
 
-from gui.style import hud_font, scroll_css
+from gui.style import hud_font, scroll_css, with_alpha
 from core.identity import DEFAULT_ASSISTANT_NAME, normalize_assistant_name
 
 
@@ -2145,36 +2145,34 @@ class TradingModeOverlay(_HudOverlay):
         p.end()
 
     def _paint_intro(self, p: QPainter, W: int, H: int, alpha: int) -> None:
-        scrim = QColor(0, 4, 8, int(200 * alpha / 255))
-        p.fillRect(0, 0, W, H, scrim)
+        k = max(0.0, min(1.0, alpha / 255.0))
+        p.fillRect(0, 0, W, H, QColor(0, 4, 8, int(200 * k)))
 
         # scan sweep
         prog = min(1.0, self._intro / self.INTRO_S)
         sweep_y = H * (0.15 + 0.7 * prog)
         grad = QLinearGradient(0, sweep_y - 40, 0, sweep_y + 40)
-        grad.setColorAt(0.0, QColor(C.PRI, 0))
-        grad.setColorAt(0.5, QColor(C.PRI, int(40 * alpha / 255)))
-        grad.setColorAt(1.0, QColor(C.PRI, 0))
+        grad.setColorAt(0.0, with_alpha(C.PRI, 0.0))
+        grad.setColorAt(0.5, with_alpha(C.PRI, 0.16 * k))
+        grad.setColorAt(1.0, with_alpha(C.PRI, 0.0))
         p.fillRect(0, int(sweep_y - 40), W, 80, grad)
 
         title = "TRADING MODE"
-        f = QFont("Segoe UI", 26, QFont.Weight.Bold)
-        p.setFont(f)
-        metrics = p.fontMetrics()
-        tw = metrics.horizontalAdvance(title)
-        p.setPen(QColor(C.PRI, alpha))
+        p.setFont(QFont("Segoe UI", 26, QFont.Weight.Bold))
+        tw = p.fontMetrics().horizontalAdvance(title)
+        p.setPen(with_alpha(C.PRI, k))
         p.drawText(int((W - tw) / 2), int(H * 0.30), title)
 
         sub = "READ-ONLY  ·  NO ORDERS  ·  NO EXECUTION"
         p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         sw = p.fontMetrics().horizontalAdvance(sub)
-        p.setPen(QColor(C.TEXT_MED, alpha))
+        p.setPen(with_alpha(C.TEXT_MED, k))
         p.drawText(int((W - sw) / 2), int(H * 0.30) + 30, sub)
 
         # chart draws itself
         rect = QRectF(W * 0.16, H * 0.44, W * 0.68, H * 0.30)
-        p.setPen(QPen(QColor(C.PRI, int(200 * alpha / 255)), 2))
-        p.setBrush(QBrush(QColor(C.PRI, int(26 * alpha / 255))))
+        p.setPen(QPen(with_alpha(C.PRI, 0.78 * k), 2))
+        p.setBrush(QBrush(with_alpha(C.PRI, 0.10 * k)))
         up_to = max(2, int(len(self._series) * prog))
         p.drawPath(self._chart_path(rect, self._series, up_to))
         # The live point at the drawing head. Computed from the same mapping as
@@ -2186,41 +2184,39 @@ class TradingModeOverlay(_HudOverlay):
         hx = rect.left() + rect.width() * head_i / (len(self._series) - 1)
         hy = rect.bottom() - rect.height() * (self._series[head_i] - lo) / span
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(C.ACC, alpha))
+        p.setBrush(with_alpha(C.ACC, k))
         p.drawEllipse(QPointF(hx, hy), 4, 4)
 
         hint = "Monitoring market conditions — descriptive, not advice."
         p.setFont(QFont("Segoe UI", 9))
         hw = p.fontMetrics().horizontalAdvance(hint)
-        p.setPen(QColor(C.TEXT_DIM, alpha))
+        p.setPen(with_alpha(C.TEXT_DIM, k))
         p.drawText(int((W - hw) / 2), int(H * 0.82), hint)
 
     def _paint_ticker(self, p: QPainter, W: int, H: int, alpha: int) -> None:
-        bg = QColor(1, 10, 16, int(235 * alpha / 255))
-        p.fillRect(0, 0, W, H, bg)
-        p.setPen(QColor(C.BORDER_B, alpha))
+        k = max(0.0, min(1.0, alpha / 255.0))
+        p.fillRect(0, 0, W, H, QColor(1, 10, 16, int(235 * k)))
+        p.setPen(with_alpha(C.BORDER_B, k))
         p.drawLine(0, H - 1, W, H - 1)
 
         p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         label = "TRADING MODE"
-        p.setPen(QColor(C.PRI, alpha))
+        p.setPen(with_alpha(C.PRI, k))
         p.drawText(12, 22, label)
         lw = p.fontMetrics().horizontalAdvance(label)
 
         p.setFont(QFont("Segoe UI", 8))
-        note = "READ-ONLY"
-        p.setPen(QColor(C.AMB, alpha))
-        p.drawText(14 + lw, 21, note)
+        p.setPen(with_alpha(C.AMB, k))
+        p.drawText(14 + lw, 21, "READ-ONLY")
 
         # sparkline on the right
         rect = QRectF(W - 190, 5, 120, H - 10)
-        p.setPen(QPen(QColor(C.GREEN, int(200 * alpha / 255)), 1.5))
+        p.setPen(QPen(with_alpha(C.GREEN, 0.78 * k), 1.5))
         p.drawPath(self._chart_path(rect, self._series, len(self._series)))
 
         p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        value = f"{self._series[-1]:.2f}"
-        p.setPen(QColor(C.TEXT, alpha))
-        p.drawText(W - 62, 22, value)
+        p.setPen(with_alpha(C.TEXT, k))
+        p.drawText(W - 62, 22, f"{self._series[-1]:.2f}")
 
 
 for _cls in (SetupOverlay, CustomizeOverlay, PluginManagerOverlay, ConfirmBanner,
