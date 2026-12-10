@@ -62,19 +62,47 @@ class MarketActionTests(unittest.TestCase):
         self.assertIn("Could not reach public market data", result)
         self.assertNotIn("App ID", result)
 
+    def test_every_live_action_survives_a_tight_budget(self):
+        """Discovery is the source of truth, not a hand-written list.
+
+        `CORE_TOOLS` was maintained by hand, so tools added by later commits
+        (dev_agent, market_plan_status, routines, desktop_control, …) were all
+        quietly demoted to "extra" and a small local engine dropped them under a
+        tight budget — with nothing in the test suite to notice. This reads the
+        registry the app actually builds and asserts nothing live is outside the
+        list.
+        """
+        from pathlib import Path
+
+        from core.action_loader import discover_actions
+
+        live = set(discover_actions(Path("actions")).names())
+        self.assertTrue(live)
+        missing = sorted(n for n in live if n not in CORE_TOOLS)
+        self.assertEqual(missing, [], "live actions missing from CORE_TOOLS")
+
     def test_local_small_model_budget_keeps_market_tool(self):
+        """The load-bearing tools survive a budget tight enough to cut.
+
+        The order inside CORE_TOOLS is the priority order, so a cap that bites
+        keeps the first `cap` entries. This asserts the tools the assistant
+        cannot work without are inside the first fourteen rather than merely
+        present somewhere in the list.
+        """
         declarations = [{"name": name, "description": "tool", "parameters": {"type": "OBJECT", "properties": {}}}
                         for name in CORE_TOOLS]
         declarations.append({"name": "some_extra", "description": "extra", "parameters": {"type": "OBJECT", "properties": {}}})
         selected = budget(declarations, max_tools=14, max_chars=10_000)
         selected_names = {item["name"] for item in selected}
-        self.assertIn("market_assistant", selected_names)
-        self.assertIn("trading_mode", selected_names)
-        self.assertIn("strategy_backtest", selected_names)
-        self.assertIn("paper_trading", selected_names)
-        self.assertIn("quant_tutor", selected_names)
-        self.assertIn("weather_report", selected_names)
-        self.assertIn("web_search", selected_names)
+        for name in ("web_search", "dev_agent", "market_assistant", "market_plan",
+                     "trading_mode", "strategy_backtest", "paper_trading",
+                     "quant_tutor", "market_plan_status", "reminder"):
+            with self.subTest(tool=name):
+                self.assertIn(name, selected_names)
+        # The priority order is real: entries past the cap are dropped, so a
+        # tool at the end of the list genuinely costs something.
+        self.assertNotIn("close_camera", selected_names)
+        self.assertNotIn("music_player", selected_names)
 
     @patch("actions.trading_assistant.write_chart")
     @patch("actions.trading_assistant.build_svg", return_value="<svg></svg>")

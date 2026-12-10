@@ -79,26 +79,42 @@ _LIVE_ONLY = ("behavior", "scheduling")
 # Names verified against the live registry rather than written from memory —
 # the first draft of this list said "set_reminder" and the tool is called
 # "reminder", which would have quietly demoted it to an extra.
+# ORDER IS PRIORITY. A budget too tight to fit everything keeps the first
+# entries, so the tools the assistant cannot work without come first and the
+# ones a user would simply miss go last. Adding a tool means deciding its
+# priority, not appending it.
 CORE_TOOLS: tuple[str, ...] = (
-    "open_app",
-    "computer_settings",
-    "computer_control",
-    "file_controller",
-    "browser_control",
+    # The assistant's own capability: work, then look things up, then act.
+    "dev_agent",
     "web_search",
     "market_assistant",
     "market_plan",
+    "market_plan_status",
     "market_view",
     "trading_mode",
     "strategy_backtest",
     "paper_trading",
     "quant_tutor",
-    "weather_report",
-    "screen_process",
-    "save_memory",
-    "recall_memory",
-    "undo",
+    "market_plan_clear",
+    "routines",
     "reminder",
+    "background_tasks",
+    "code_helper",
+    # Desktop control: the ordinary requests this assistant exists to answer.
+    "open_app",
+    "computer_settings",
+    "computer_control",
+    "file_controller",
+    "desktop_control",
+    "file_processor",
+    "window_control",
+    "send_message",
+    "youtube_video",
+    "flight_finder",
+    "game_updater",
+    # Everything else the app offers, in rough order of how often it is asked.
+    "browser_control",
+    "weather_report",
     "video_player",
     "music_player",
     "close_camera",

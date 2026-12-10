@@ -1096,6 +1096,7 @@ async def main() -> int:
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
     test_panel_settings_survive()
+    check_core_tier_matches_the_real_registry()
 
     print(f"\n{'=' * 56}")
     print(f"{_ok} passed, {_fail} failed")
@@ -1104,6 +1105,41 @@ async def main() -> int:
             print(f"   - {name}")
     print("=" * 56)
     return 1 if _fail else 0
+
+
+def check_core_tier_matches_the_real_registry():
+    """A tool only survives a tight budget when it is in CORE_TOOLS.
+
+    This is a cross-module check and lives here for the same reason the rest of
+    the provider checks do: it reads the live action registry, which needs the
+    optional imports stubbed. It is written in the repo's own check() style
+    rather than as a test module so a sandbox without the optional deps can
+    still run it.
+    """
+    import sys
+    from pathlib import Path
+    from core.action_loader import discover_actions
+    from providers import schema
+
+    class _Missing:
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, item):
+            raise AttributeError(item)
+
+    for name in ("sounddevice", "google", "google.genai", "playwright"):
+        sys.modules.setdefault(name, _Missing(name))
+    try:
+        registry = discover_actions(Path("actions"))
+        live = set(registry.names())
+    except Exception as exc:  # pragma: no cover - discovery must not be fatal
+        check(f"registry discovery itself must not raise (got {exc!r})", False)
+        return
+
+    missing = sorted(n for n in live if n not in schema.CORE_TOOLS)
+    check("every live action is in CORE_TOOLS so a tight budget keeps it",
+          not missing, detail=", ".join(missing))
 
 
 if __name__ == "__main__":
