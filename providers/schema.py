@@ -354,9 +354,10 @@ def budget(decls: Sequence[Any], max_tools: int | None = None,
     return [d for _, d in sorted(kept, key=lambda t: t[0])]
 
 
-# The canonical definition lives in core/action_loader.py — see the note there
-# on why main.py must be able to strip these without importing this package.
-from core.action_loader import META_KEYS as _META_ONLY, strip_meta   # noqa: E402
+# Meta keys (tier, brief) are defined in core/action_loader.py. Nothing in this
+# package needs them: `compact()` swaps a brief in by hand and main.py strips
+# both keys before building the Live config. The line that re-exported them here
+# was dead, and a default install must not import this package at all.
 
 
 def compact(decl: Any) -> Any:
