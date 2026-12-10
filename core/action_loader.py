@@ -259,14 +259,15 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                     sys.modules.pop(module_name, None)
                     raise
 
-            if getattr(module, "TOOL", None) is None:
-                continue   # not an action file — a helper/capture-only module
-
             # One file may expose several closely related tools — a command plus
             # its status/reset counterpart — as TOOL, TOOL_STATUS, TOOL_CLEAR.
             # Each is validated and registered independently, so a bad second
             # declaration cannot silently take the first one down.
-            for tool in _tool_dicts(module):
+            declarations = _tool_dicts(module)
+            if not declarations:
+                continue   # not an action file — a helper/capture-only module
+
+            for tool in declarations:
                 rec = _validate(module, path.name, tool)
                 if rec.valid and rec.name in reserved:
                     rec = ActionRecord(name=rec.name, file=path.name,
@@ -287,12 +288,7 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
             rec = ActionRecord(name=path.stem, file=path.name,
                                error=f"Failed to load: {e}")
             traceback.print_exc()
-
-        all_records.append(rec)
-        if rec.valid:
-            valid[rec.name] = rec
-            logger(f"Action loaded: {rec.name} ({path.name})")
-        else:
+            all_records.append(rec)
             # Only log a rejection if the file actually tried to be an action.
             logger(f"Action rejected: {path.name} — {rec.error}")
 
