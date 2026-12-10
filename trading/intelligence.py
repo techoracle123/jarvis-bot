@@ -339,7 +339,7 @@ def session_of(candle: dict) -> str:
     """Which wholesale session a bar belongs to, in UTC."""
     import datetime as _dt
     try:
-        hour = _dt.datetime.fromtimestamp(candle["time"], _dt.timezone.utc).hour
+        hour = _dt.datetime.fromtimestamp(candle["time"], _dt.UTC).hour
     except (OverflowError, OSError, ValueError):
         return "unknown"
     if 0 <= hour < 7:
@@ -634,18 +634,31 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
     # nearest favourable level where one exists, otherwise at the last price.
     if bias == "bullish":
         entry = last
-        # Prefer a stop below the nearest swing low or liquidity pool.
-        candidates = [p["price"] for p in pools if p["side"] == "low"]
-        candidates += [s["price"] for s in structure["swing_lows"]]
-        stop = min(candidates) - volatility * 0.5 if candidates else last - volatility * 1.5
+        # A stop belongs BELOW the level price is expected to defend. Taking the
+        # minimum of every swing low in the window put the stop under the whole
+        # move — a level already broken — which made the risk enormous and the
+        # plan meaningless. Use the nearest defence only.
+        candidates = [p["price"] for p in pools if p["side"] == "low" and p["price"] < entry]
+        candidates += [s["price"] for s in structure["swing_lows"] if s["price"] < entry]
+        if candidates:
+            stop = min(candidates) - volatility * 0.5
+            reasons.append(f"stop below the {min(candidates):.5f} defence")
+        else:
+            stop = entry - volatility * 1.5
+            reasons.append("no swing defence below price — stop set at 1.5 × ATR")
         if stop >= entry:
             stop = entry - volatility * 1.5
         target = entry + (entry - stop) * risk_reward
     else:
         entry = last
-        candidates = [p["price"] for p in pools if p["side"] == "high"]
-        candidates += [s["price"] for s in structure["swing_highs"]]
-        stop = max(candidates) + volatility * 0.5 if candidates else last + volatility * 1.5
+        candidates = [p["price"] for p in pools if p["side"] == "high" and p["price"] > entry]
+        candidates += [s["price"] for s in structure["swing_highs"] if s["price"] > entry]
+        if candidates:
+            stop = max(candidates) + volatility * 0.5
+            reasons.append(f"stop above the {max(candidates):.5f} resistance")
+        else:
+            stop = entry + volatility * 1.5
+            reasons.append("no swing resistance above price — stop set at 1.5 × ATR")
         if stop <= entry:
             stop = entry + volatility * 1.5
         target = entry - (stop - entry) * risk_reward
@@ -664,7 +677,6 @@ def build_trade_plan(symbol: str, candles: list[dict], *, title: str = "",
     result["target"] = round(target, digits)
     result["risk_reward"] = round(abs(target - entry) / abs(entry - stop), 2) if entry != stop else None
 
-    agreement = sum(1 for r in reasons if not r.startswith(("RSI", "structure is a range")))
     if abs(score) >= 7:
         conviction = "high"
     elif abs(score) >= 5:
@@ -698,8 +710,8 @@ def format_plan(plan: dict) -> str:
     lines = [
         f"{plan['symbol']}: {words.get(plan['bias'], plan['bias'])}",
         f"Conviction: {plan.get('conviction')} (agreement score {plan.get('score')})",
-        f"Entry {plan.get('entry')} · Stop {plan.get('stop')} · Target {plan.get('target')}"
-        f" · reward/risk {plan.get('risk_reward')}",
+        (f"Entry {plan.get('entry')} · Stop {plan.get('stop')} · Target {plan.get('target')}"
+         f" · reward/risk {plan.get('risk_reward')}"),
         "Why:",
     ]
     lines += [f"  - {r}" for r in plan.get("reasons", [])[:8]]

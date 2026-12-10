@@ -4,8 +4,8 @@ import unittest
 from unittest import mock
 
 from actions import market_plan, market_plan_status, market_view
-from trading import tracker
 from tests.test_intelligence import _uptrend
+from trading import tracker
 
 
 def _market(rows=None, symbol="frxEURUSD", display="Euro / US Dollar"):

@@ -15,12 +15,12 @@ Neither feed can place an order, and nothing here authorises a broker.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from statistics import mean
+from datetime import UTC, datetime
 from typing import Any
 
-from trading.market_data import DerivPublicData, MarketDataError
+from trading.market_data import DerivPublicData
 
 # TradingView scanner/exchange codes. Only markets TradingView actually serves.
 _TV_SYMBOLS = {
@@ -139,7 +139,7 @@ class TradingViewFeed:
             "high": _as_float(indicators.get("high")),
             "low": _as_float(indicators.get("low")),
             "volume": _as_float(indicators.get("volume")),
-            "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "as_of": datetime.now(UTC).isoformat(timespec="seconds"),
         }
 
 
@@ -148,7 +148,7 @@ def _as_float(value) -> float | None:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if number == number and abs(number) != float("inf") else None
+    return number if math.isfinite(number) else None
 
 
 def _indicator_table(analysis: dict) -> list[tuple[str, str]]:
@@ -255,7 +255,7 @@ def available_sources() -> list[str]:
     """Sources that can actually be used right now, checked without raising."""
     sources = ["Deriv public feed"]
     try:
-        TradingViewFeed()._import()          # noqa: SLF001 - availability probe
+        TradingViewFeed()._import()
         sources.append("TradingView")
     except FeedError:
         pass
@@ -271,7 +271,7 @@ def describe_sources() -> str:
     except Exception as exc:
         deriv_state = f"unreachable ({type(exc).__name__})"
     try:
-        TradingViewFeed()._import()          # noqa: SLF001
+        TradingViewFeed()._import()
         tv_state = "installed"
     except FeedError as exc:
         tv_state = f"unavailable ({str(exc)[:80]})"

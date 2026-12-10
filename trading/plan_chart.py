@@ -14,8 +14,8 @@ Design rules, deliberate:
 """
 from __future__ import annotations
 
+import math
 from html import escape
-from typing import Any
 
 from trading.intelligence import norm_candles
 
@@ -31,7 +31,7 @@ def _num(value) -> float | None:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if number == number and abs(number) != float("inf") else None
+    return number if math.isfinite(number) else None
 
 
 def _fmt(value: float) -> str:

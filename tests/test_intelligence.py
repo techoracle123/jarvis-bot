@@ -2,7 +2,6 @@ import unittest
 
 from trading import intelligence as ti
 
-
 _TS = 1_700_000_000
 
 

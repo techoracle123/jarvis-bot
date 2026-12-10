@@ -10,17 +10,17 @@ calls were right. No account is accessed and no trade is placed.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import os
 import tempfile
 import time
+from datetime import UTC, datetime
 
 from core import outcome
-from trading.feed import MarketFeed, format_analysis
-from trading.intelligence import build_trade_plan, format_plan, norm_candles
+from trading.feed import MarketFeed
+from trading.intelligence import build_trade_plan, format_plan
 from trading.market_data import MarketDataError
 from trading.plan_chart import write_plan_chart
-from trading.tracker import record_plan, summary as tracker_summary, update_tracked
+from trading.tracker import record_plan
 
 _SUPPORTED_TIMEFRAMES = ("5m", "15m", "30m", "1h", "4h", "1d")
 _MAX_BARS = 500
@@ -28,7 +28,7 @@ _MAX_BARS = 500
 
 def _utc(epoch) -> str:
     try:
-        return datetime.fromtimestamp(int(epoch), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return datetime.fromtimestamp(int(epoch), UTC).strftime("%Y-%m-%d %H:%M UTC")
     except (TypeError, ValueError, OverflowError, OSError):
         return "unknown time"
 

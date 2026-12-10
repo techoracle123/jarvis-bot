@@ -5,7 +5,7 @@ Own module because the action loader reads one module-level ``TOOL`` per file.
 from __future__ import annotations
 
 from core import outcome
-from trading.feed import format_analysis, MarketFeed
+from trading.feed import MarketFeed, format_analysis
 
 
 def market_view(parameters: dict, player=None, **_context) -> str:

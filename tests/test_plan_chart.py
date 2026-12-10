@@ -1,8 +1,8 @@
 import re
 import unittest
 
+from tests.test_intelligence import _chop, _downtrend, _uptrend
 from trading import plan_chart
-from tests.test_intelligence import _uptrend, _downtrend, _chop
 
 
 class PlanChartTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class PlanChartTests(unittest.TestCase):
     def test_no_nan_or_inf_reaches_the_svg(self):
         svg = plan_chart.build_plan_svg(self._plan(_uptrend()), _uptrend())
         # Attributes only: the words "hypothesis"/"financial" are legitimate text.
-        self.assertIsNone(re.search(r'(?:y|height|width)="[^"]*(?:nan|inf|None)', svg, re.I))
+        self.assertIsNone(re.search(r'(?:y|height|width)="[^"]*(?:nan|inf|None)', svg, re.IGNORECASE))
         self.assertIsNone(re.search(r'\b(?:nan|inf|None)\b', svg))
 
 

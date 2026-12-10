@@ -20,12 +20,11 @@ sends data anywhere; the file is only ever written by the local assistant.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import threading
-from typing import Any
+from datetime import UTC, datetime
+from pathlib import Path
 
 _LOCK = threading.RLock()
 _PATH: Path | None = None
@@ -62,7 +61,7 @@ def _write_all(data: dict) -> None:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _price(candle: dict | None) -> float | None:

@@ -6,7 +6,6 @@ own file rather than a second ``TOOL`` dict in ``market_plan.py``.
 """
 from __future__ import annotations
 
-from core import outcome
 from trading.feed import MarketFeed
 from trading.intelligence import norm_candles
 from trading.tracker import format_summary, update_tracked
